@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
-import * as admin from 'firebase-admin';
+import { verifyApiAuth } from '@/lib/api-auth';
+import { batchSetRestDocs } from '@/lib/firestore-rest';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
 function getMarketDisplayName(marketKey: string, sport: string): string {
     if (sport === 'NBA') {
@@ -27,14 +31,12 @@ function getMarketDisplayName(marketKey: string, sport: string): string {
 
 export async function POST(request: NextRequest) {
     try {
-        // Auth check (if CRON_SECRET is configured)
-        const authHeader = request.headers.get('Authorization');
-        const cronSecret = process.env.CRON_SECRET;
-        if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const authResult = await verifyApiAuth(request);
+        if (!authResult.authorized) {
+            return authResult.errorResponse!;
         }
 
-        const API_KEY = process.env.NEXT_PUBLIC_ODDS_API_KEY;
+        const API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY;
         if (!API_KEY) throw new Error('Odds API Key missing');
 
         // Parse sport parameter (default to NBA)
@@ -98,8 +100,6 @@ export async function POST(request: NextRequest) {
         console.log(`[PLAYER PROPS API] Found ${events.length} active ${sport} events`);
 
         let count = 0;
-        const batchSize = 500;
-        let batch = db.batch();
 
         // 3. For each event, fetch player props
         for (const event of events) {
@@ -166,24 +166,21 @@ export async function POST(request: NextRequest) {
                     }
                 });
 
+                const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
                 for (const prop of playerMap.values()) {
                     if (prop.line === undefined || prop.overOdds === undefined || prop.underOdds === undefined) continue;
-                    const propRef = db.collection('player_props').doc(prop.id);
-                    batch.set(propRef, prop, { merge: true });
+                    propsToSave.push({ id: prop.id, data: prop });
                     count++;
+                }
 
-                    if (count % batchSize === 0) {
-                        await batch.commit();
-                        batch = db.batch();
-                    }
+                if (propsToSave.length > 0) {
+                    await batchSetRestDocs('player_props', propsToSave);
                 }
             }
 
             // Small delay to respect rate limits
             await new Promise(r => setTimeout(r, 300));
         }
-
-        await batch.commit();
 
         console.log(`[PLAYER PROPS API] Successfully synced ${count} ${sport} props.`);
         return NextResponse.json({ success: true, count, sport });

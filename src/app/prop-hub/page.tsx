@@ -267,7 +267,7 @@ export default function PropHubPage() {
     const { toast } = useToast();
     const firestore = useFirestore();
 
-    const [selectedSport, setSelectedSport] = useState<'ALL' | 'NBA' | 'MLB'>('ALL');
+    const [selectedSport, setSelectedSport] = useState<'ALL' | 'NBA' | 'MLB' | 'NHL'>('ALL');
     const [searchQuery, setSearchQuery] = useState('');
 
     const propsQuery = useMemoFirebase(() => {
@@ -461,24 +461,10 @@ export default function PropHubPage() {
                 </p>
               </div>
               <div className="flex items-center gap-3 w-full lg:w-auto">
-                  <Button 
-                    onClick={handleSyncProps} 
-                    disabled={loading || isLoadingProps} 
-                    size="lg"
-                    className="w-full lg:w-auto bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase tracking-wider text-xs px-6 py-5 rounded-xl shadow-lg shadow-indigo-600/10 hover:shadow-indigo-600/20 active:scale-95 transition-all"
-                  >
-                      {loading ? (
-                          <>
-                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              Syncing...
-                          </>
-                      ) : (
-                          <>
-                              <RefreshCw className="mr-2 h-4 w-4" />
-                              Sync Props
-                          </>
-                      )}
-                  </Button>
+                  <span className="text-xs text-slate-400 inline-flex items-center gap-1.5 bg-slate-900/80 px-4 py-2.5 rounded-xl border border-slate-800">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                      Props Auto-Synced Daily
+                  </span>
               </div>
             </header>
 
@@ -503,6 +489,12 @@ export default function PropHubPage() {
                             className="text-xs uppercase font-black px-4 py-2 rounded-lg data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
                         >
                             ⚾ MLB
+                        </TabsTrigger>
+                        <TabsTrigger 
+                            value="NHL" 
+                            className="text-xs uppercase font-black px-4 py-2 rounded-lg data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                        >
+                            🏒 NHL
                         </TabsTrigger>
                     </TabsList>
                 </Tabs>
@@ -548,8 +540,28 @@ export default function PropHubPage() {
                 </Card>
             )}
             
+            {/* NHL TBD State */}
+            {selectedSport === 'NHL' && (
+                <Card className="border-slate-800/80 bg-slate-950/20 backdrop-blur-md rounded-2xl shadow-xl">
+                    <CardContent className="p-12 text-center flex flex-col items-center justify-center gap-4">
+                        <div className="w-16 h-16 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 text-2xl">
+                            🏒
+                        </div>
+                        <div className="space-y-1">
+                            <h3 className="text-lg font-bold text-white uppercase tracking-wider">NHL Player Props: TBD</h3>
+                            <p className="text-sm text-slate-400 max-w-md">
+                                NHL player proposition markets and statistical models are currently in development and coming soon. NBA & MLB props and real-time game scores remain active.
+                            </p>
+                            <Badge variant="outline" className="border-amber-500/30 text-amber-400 bg-amber-500/10 text-xs font-semibold mt-3">
+                                Coming Soon
+                            </Badge>
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
+
             {/* No Active Props State */}
-            {!isLoadingProps && !loading && filteredGames.length === 0 && (
+            {selectedSport !== 'NHL' && !isLoadingProps && !loading && filteredGames.length === 0 && (
                 <Card className="border-slate-800/80 bg-slate-950/20 backdrop-blur-md rounded-2xl shadow-xl">
                     <CardContent className="p-12 text-center flex flex-col items-center justify-center gap-4">
                         <div className="w-16 h-16 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 text-2xl">
@@ -560,24 +572,15 @@ export default function PropHubPage() {
                             <p className="text-sm text-slate-500 max-w-sm">
                                 {searchQuery 
                                     ? "No matches found for your search query. Try typing another player, team, or prop market." 
-                                    : "No player props are currently loaded in the database. Click \"Sync Props\" to fetch active lines."}
+                                    : "No player props are currently loaded for upcoming games. Lines will update in the next scheduled morning cycle."}
                             </p>
                         </div>
-                        {!searchQuery && (
-                            <Button 
-                                onClick={handleSyncProps}
-                                className="mt-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-xs tracking-wider"
-                            >
-                                <RefreshCw className="mr-2 h-4 w-4" />
-                                Sync Lines Now
-                            </Button>
-                        )}
                     </CardContent>
                 </Card>
             )}
 
             {/* Games and Props Accordions */}
-            {!isLoadingProps && !loading && filteredGames.length > 0 && (
+            {selectedSport !== 'NHL' && !isLoadingProps && !loading && filteredGames.length > 0 && (
                 <Accordion type="multiple" className="w-full space-y-4">
                     {filteredGames.map(game => (
                         <GameAccordion key={game.gameId} game={game} />

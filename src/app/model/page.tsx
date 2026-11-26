@@ -13,8 +13,6 @@ import { EdgeDistributionChart } from '@/components/dashboard/EdgeDistributionCh
 import { ModelFormulaDialog } from '@/components/dashboard/ModelFormulaDialog';
 import { useUser, useFirestore, useMemoFirebase, useDoc } from '@/firebase';
 import { doc } from 'firebase/firestore';
-import { Lock, Crown } from 'lucide-react';
-import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
 
 type SupportedSport = 'NFL' | 'NBA' | 'MLB' | 'NCAAM' | 'UCL' | 'EPL' | 'NHL';
 
@@ -42,13 +40,20 @@ function ModelPageContent() {
   const [rankedPredictions, setRankedPredictions] = useState<PredictionResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [, setStats] = useState<{ today: ModelStats, week: ModelStats } | null>(null);
-  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
   useEffect(() => {
+    if (sportQuery === 'UCL') {
+      window.location.replace('/soccer-cl');
+      return;
+    }
+    if (sportQuery === 'EPL') {
+      window.location.replace('/soccer-pl');
+      return;
+    }
     if (sportQuery && sportsList.includes(sportQuery) && sportQuery !== selectedSport) {
       setSelectedSport(sportQuery);
     }
-  }, [sportQuery]);
+  }, [sportQuery, selectedSport]);
 
   const { user } = useUser();
   const firestore = useFirestore();
@@ -64,6 +69,12 @@ function ModelPageContent() {
       setLoading(true);
       setRankedPredictions([]);
 
+      // NHL model is TBD (Coming Soon)
+      if (selectedSport === 'NHL') {
+        setLoading(false);
+        return;
+      }
+
       try {
         // 1. Fetch Today's Games from ESPN
         const allGames = await fetchEspnSchedule();
@@ -73,7 +84,7 @@ function ModelPageContent() {
         const { dailyGames = [], predictions = [] } = await modelDataRes.json();
 
         // Map locked predictions
-        const lockedPredictionsMap = new Map(predictions.map((p: any) => [p.gameId, p]));
+        const lockedPredictionsMap = new Map(predictions.map((p: any) => [p.gameId || p.id, p]));
 
         // 3. Auto-trigger snapshot if any game is within lockdown window and not yet snapshotted
         const now = new Date();
@@ -94,9 +105,27 @@ function ModelPageContent() {
           }).catch(e => console.error('[ModelPage] Auto-snapshot error:', e));
         }
 
-        const filteredGames = allGames.filter(g => {
-          if (g.sport !== selectedSport) return false;
+        const formatNyDate = (date: Date) => {
+          const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/New_York',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+          }).formatToParts(date);
+          return `${parts.find(p => p.type === 'year')?.value}-${parts.find(p => p.type === 'month')?.value}-${parts.find(p => p.type === 'day')?.value}`;
+        };
+        const todayNy = formatNyDate(now);
 
+        const sportGames = allGames.filter(g => g.sport === selectedSport);
+        const todayGames = sportGames.filter(g => {
+          const gameNy = formatNyDate(new Date(g.startTime));
+          const gameTime = new Date(g.startTime).getTime();
+          const staleCutoff = now.getTime() - (4 * 60 * 60 * 1000);
+          if (g.statusState === 'post' && gameTime < staleCutoff) return false;
+          return gameNy === todayNy || g.statusState === 'in';
+        });
+
+        const filteredGames = todayGames.length > 0 ? todayGames : sportGames.filter(g => {
           const gameTime = new Date(g.startTime).getTime();
           const timeUntilStart = gameTime - now.getTime();
           const twentyFourHours = 24 * 60 * 60 * 1000;
@@ -149,13 +178,12 @@ function ModelPageContent() {
             } catch (e) { }
           }
 
-          let endpoint = '/api/predict-game';
+          let endpoint = '/api/predict-game'; // Default NBA endpoint
           if (selectedSport === 'NFL') endpoint = '/api/predict-nfl';
           else if (selectedSport === 'NCAAM') endpoint = '/api/predict-ncaam';
           else if (selectedSport === 'MLB') endpoint = '/api/predict-mlb';
           else if (selectedSport === 'UCL') endpoint = '/api/predict-soccer?league=UCL';
           else if (selectedSport === 'EPL') endpoint = '/api/predict-soccer?league=EPL';
-          else if (selectedSport === 'NHL') endpoint = '/api/predict-game';
 
           const paramChar = endpoint.includes('?') ? '&' : '?';
 
@@ -280,6 +308,14 @@ function ModelPageContent() {
                 <button
                   key={sport}
                   onClick={() => {
+                    if (sport === 'UCL') {
+                      window.location.href = '/soccer-cl';
+                      return;
+                    }
+                    if (sport === 'EPL') {
+                      window.location.href = '/soccer-pl';
+                      return;
+                    }
                     setSelectedSport(sport);
                     window.history.replaceState(null, '', `/model?sport=${sport}`);
                   }}
@@ -304,8 +340,30 @@ function ModelPageContent() {
         {/* Main Content */}
         <div className="space-y-8">
 
+          {/* NHL MODEL TBD BANNER */}
+          {selectedSport === 'NHL' && (
+            <div className="text-center py-20 px-6 rounded-2xl border border-slate-800 bg-slate-900/40 backdrop-blur-md flex flex-col items-center gap-4 max-w-2xl mx-auto shadow-2xl">
+              <div className="h-16 w-16 rounded-full bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
+                <BrainCircuit className="h-8 w-8 text-indigo-400" />
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-2xl font-black text-white tracking-tight uppercase">NHL Model: TBD</h3>
+                <p className="text-sm text-slate-400 leading-relaxed">
+                  Our NHL algorithmic projection model is currently in development and coming soon. 
+                  Live scores, schedule updates, and Vegas lines remain active.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 mt-2">
+                <Badge variant="outline" className="border-indigo-500/30 text-indigo-400 bg-indigo-500/10 px-3 py-1 font-bold">
+                  Coming Soon
+                </Badge>
+                <span className="text-xs text-slate-500">Active Models: NBA, NFL, MLB, NCAAM, EPL, UCL</span>
+              </div>
+            </div>
+          )}
+
           {/* CHART SECTION */}
-          {!loading && edgeChartData.length > 0 && (
+          {selectedSport !== 'NHL' && !loading && edgeChartData.length > 0 && (
             <Card className="bg-slate-900 border-slate-800 overflow-hidden">
               <CardHeader className="bg-slate-950/50 border-b border-slate-800 pb-3">
                 <div className="flex items-center justify-between">
@@ -331,7 +389,7 @@ function ModelPageContent() {
           )}
 
           {/* PREDICTION CARDS */}
-          {!loading && (
+          {selectedSport !== 'NHL' && !loading && (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {rankedPredictions.length > 0 ? (
                 rankedPredictions.map((item, idx) => (

@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 import { useUser, useFirestore, useDoc, useMemoFirebase, useAuth } from '@/firebase';
 import { useAppMode } from '@/context/AppModeContext';
+import { isUserAdmin } from '@/lib/admin';
 import { signOut } from 'firebase/auth';
 import { doc } from 'firebase/firestore';
 import type { UserProfile } from '@/lib/types';
@@ -44,6 +45,7 @@ import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { BetSlip } from '@/components/dashboard/BetSlip';
 import { TabInstructionBanner } from '@/components/shared/TabInstructionBanner';
+import { FooterDisclaimer } from '@/components/layout/FooterDisclaimer';
 
 export const gameModelItems = [
   { href: '/model', id: 'game-models', label: 'Game Models', desc: 'Rankings & Edge Projections', icon: Trophy },
@@ -259,17 +261,19 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
-  const isPublicPath = pathname === '/' || pathname === '/login' || pathname === '/signup' || pathname === '/forgot-password';
+  const isPublicAuthPath = pathname === '/login' || pathname === '/signup' || pathname === '/forgot-password';
+  const isPublicInfoPath = pathname === '/' || pathname === '/terms' || pathname === '/privacy';
+  const isPublicPath = isPublicAuthPath || isPublicInfoPath;
 
   useEffect(() => {
     if (!isUserLoading) {
       if (!user && !isPublicPath) {
         router.push('/login');
-      } else if (user && isPublicPath && pathname !== '/') {
+      } else if (user && !user.isAnonymous && isPublicAuthPath) {
         router.push('/dashboard');
       }
     }
-  }, [user, isUserLoading, isPublicPath, pathname, router]);
+  }, [user, isUserLoading, isPublicPath, isPublicAuthPath, router]);
 
   const userProfileRef = useMemoFirebase(
     () => (user && firestore ? doc(firestore, 'users', user.uid) : null),
@@ -476,21 +480,23 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
               {/* ── Coin Balance / Subtle Store Link (Pill Styled) ── */}
               <div className="flex items-center gap-2">
-                {isUserLoading || isProfileLoading ? (
-                  <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-full">
-                    <Skeleton className="h-4 w-4 rounded-full" />
-                    <Skeleton className="h-4 w-14" />
-                  </div>
-                ) : userProfile ? (
-                  <Link
-                    href="/store"
-                    className="flex items-center gap-1.5 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 px-3.5 py-1.5 rounded-full text-sm font-semibold text-amber-400 transition-colors shadow-sm"
-                    title="Open Store & Top Up Coins"
-                  >
-                    <Coins className="h-4 w-4" />
-                    <span>{userProfile.balance.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
-                  </Link>
-                ) : null}
+                {!isRealMoneyMode && (
+                  isUserLoading || isProfileLoading ? (
+                    <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-full">
+                      <Skeleton className="h-4 w-4 rounded-full" />
+                      <Skeleton className="h-4 w-14" />
+                    </div>
+                  ) : userProfile ? (
+                    <Link
+                      href="/store"
+                      className="flex items-center gap-1.5 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 px-3.5 py-1.5 rounded-full text-sm font-semibold text-amber-400 transition-colors shadow-sm"
+                      title="Open Store & Top Up Coins"
+                    >
+                      <Coins className="h-4 w-4" />
+                      <span>{(userProfile.balance ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                    </Link>
+                  ) : null
+                )}
 
                 {/* ── Profile Dropdown (Includes Store & Coaching) ── */}
                 {isUserLoading ? (
@@ -504,9 +510,13 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                         className="relative h-8 w-8 rounded-full border border-slate-700/50 hover:bg-slate-800 cursor-pointer"
                       >
                         <Avatar className="h-7 w-7">
-                          {user.photoURL && <AvatarImage src={user.photoURL} alt={user.displayName || 'User'} />}
-                          <AvatarFallback className="bg-slate-800 text-slate-300">
-                            <UserIcon className="h-4 w-4" />
+                          {(user.photoURL || userProfile?.photoURL) && (
+                            <AvatarImage src={user.photoURL || userProfile?.photoURL || ''} alt={user.displayName || userProfile?.displayName || 'User'} />
+                          )}
+                          <AvatarFallback className="bg-slate-800 text-slate-300 font-semibold text-xs">
+                            {(user.displayName || userProfile?.displayName)
+                              ? (user.displayName || userProfile?.displayName)!.slice(0, 2).toUpperCase()
+                              : <UserIcon className="h-4 w-4" />}
                           </AvatarFallback>
                         </Avatar>
                       </Button>
@@ -519,7 +529,9 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                       <DropdownMenuLabel className="font-normal px-2.5 py-1.5">
                         <div className="flex flex-col space-y-1">
                           <p className="text-sm font-medium leading-none text-slate-100">
-                            {user.isAnonymous ? "Anonymous User" : user.displayName || 'User'}
+                            {user.isAnonymous
+                              ? "Anonymous User"
+                              : (user.displayName || userProfile?.displayName || (user.email ? user.email.split('@')[0] : 'User'))}
                           </p>
                           {user.email && <p className="text-xs leading-none text-slate-400">{user.email}</p>}
                         </div>
@@ -566,7 +578,14 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                       {/* Log out */}
                       <DropdownMenuItem
                         className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-rose-400 focus:text-rose-400 rounded-xl px-2 py-1.5"
-                        onClick={() => signOut(auth)}
+                        onClick={async () => {
+                          try {
+                            await signOut(auth);
+                          } catch (e) {
+                            console.error('Sign out error:', e);
+                          }
+                          router.push('/login');
+                        }}
                       >
                         <LogOut className="mr-2.5 h-4 w-4" />
                         <span>Log out</span>
@@ -600,6 +619,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
         {showNav && <TabInstructionBanner />}
         {content}
       </main>
+      <FooterDisclaimer />
       {showNav && <BetSlip />}
     </div>
   );

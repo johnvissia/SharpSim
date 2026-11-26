@@ -3,16 +3,25 @@ import { db } from '@/lib/firebase';
 import { fetchEspnSchedule } from '@/lib/espn';
 import { gradeUserBets } from '@/lib/bet-grading';
 import type { CompletedGame, UserBet } from '@/lib/types';
-import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
+import { verifyApiAuth } from '@/lib/api-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 export async function GET(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     return handleSyncUserBets(request);
 }
 
 export async function POST(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     return handleSyncUserBets(request);
 }
 
@@ -162,7 +171,7 @@ async function handleSyncUserBets(request: NextRequest) {
             if (payoutForThisBet > 0) {
                 try {
                     await db.collection('users').doc(userId).update({
-                        balance: admin.firestore.FieldValue.increment(payoutForThisBet)
+                        balance: FieldValue.increment(payoutForThisBet)
                     });
                     totalPayoutApplied += payoutForThisBet;
                     console.log(`[sync-user-bets] Credited +${payoutForThisBet} coins to user ${userId}`);

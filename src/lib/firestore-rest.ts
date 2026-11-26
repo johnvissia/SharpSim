@@ -75,6 +75,25 @@ export async function getFirebaseAuthToken(): Promise<string> {
     }
 }
 
+export async function getRestDoc<T = any>(collectionName: string, docId: string, authToken?: string): Promise<T | null> {
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${encodeURIComponent(docId)}?key=${API_KEY}`;
+    const headers: Record<string, string> = {};
+    if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    const res = await fetch(url, { headers, cache: 'no-store' });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+        throw new Error(`getRestDoc failed: ${res.statusText}`);
+    }
+    const d = await res.json();
+    const obj: any = { id: docId };
+    for (const [k, v] of Object.entries(d.fields || {})) {
+        obj[k] = parseFirestoreValue(v);
+    }
+    return obj as T;
+}
+
 export async function getRestCollectionDocs<T = any>(collectionName: string, pageSize = 300): Promise<T[]> {
     let headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' };
     try {
@@ -105,8 +124,8 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, pag
     });
 }
 
-export async function updateRestDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<any> {
-    const token = await getFirebaseAuthToken();
+export async function updateRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
+    const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
     const fieldPaths: string[] = [];
 
@@ -135,8 +154,50 @@ export async function updateRestDoc(collectionName: string, docId: string, data:
     return await res.json();
 }
 
-export async function setRestDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<any> {
+export async function batchSetRestDocs(
+    collectionName: string,
+    docs: Array<{ id: string; data: Record<string, any> }>
+): Promise<void> {
+    if (!docs || docs.length === 0) return;
     const token = await getFirebaseAuthToken();
+    const CHUNK_SIZE = 400;
+
+    for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
+        const chunk = docs.slice(i, i + CHUNK_SIZE);
+        const writes = chunk.map(({ id, data }) => {
+            const fields: Record<string, any> = {};
+            for (const [k, v] of Object.entries(data)) {
+                if (v !== undefined) {
+                    fields[k] = toFirestoreValue(v);
+                }
+            }
+            return {
+                update: {
+                    name: `projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${encodeURIComponent(id)}`,
+                    fields
+                }
+            };
+        });
+
+        const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`;
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ writes })
+        });
+
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`batchSetRestDocs error on ${collectionName}: ${res.status} ${errText}`);
+        }
+    }
+}
+
+export async function setRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
+    const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
 
     for (const [k, v] of Object.entries(data)) {
@@ -181,6 +242,20 @@ export async function deleteRestDoc(collectionName: string, docId: string): Prom
         throw new Error(`deleteRestDoc error on ${docId}: ${res.status} ${err}`);
     }
     return true;
+}
+
+/**
+ * Resilient helper to fetch a single document: tries Admin SDK first, falls back to REST
+ */
+export async function resilientGetDoc<T = any>(collectionName: string, docId: string, authToken?: string): Promise<T | null> {
+    try {
+        const doc = await db.collection(collectionName).doc(docId).get();
+        if (doc.exists) return { id: doc.id, ...doc.data() } as T;
+        return null;
+    } catch (err: any) {
+        console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
+        return await getRestDoc<T>(collectionName, docId, authToken);
+    }
 }
 
 /**
