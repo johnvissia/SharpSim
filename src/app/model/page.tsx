@@ -325,32 +325,27 @@ function ModelPageContent() {
 
           {/* LOADING */}
           {loading && (
-            <div className="grid gap-4">
-              {[1, 2, 3].map(i => <Card key={i} className="h-48 bg-slate-900 border-slate-800 animate-pulse" />)}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {[1, 2, 3, 4, 5, 6].map(i => <Card key={i} className="h-56 bg-slate-900/60 border-slate-800 animate-pulse rounded-xl" />)}
             </div>
           )}
 
           {/* PREDICTION CARDS */}
           {!loading && (
-            <div className="grid gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {rankedPredictions.length > 0 ? (
                 rankedPredictions.map((item, idx) => (
-                  <div key={item.game.id} className="relative group">
-                    <div className="absolute -left-3 top-[-10px] z-10 bg-indigo-600 text-white font-black text-sm w-8 h-8 flex items-center justify-center rounded-full shadow-lg border-2 border-slate-950">
-                      #{idx + 1}
-                    </div>
-                    {item.prediction.isLocked && (
-                      <div className="absolute -right-2 top-[-10px] z-10">
-                        <Badge className="bg-amber-500 text-slate-950 font-bold border-amber-400 shadow-lg">
-                          LOCKED @ T-15M
-                        </Badge>
-                      </div>
-                    )}
-                    <ModelPredictionCard game={item.game} preloadedData={item.prediction} />
+                  <div key={item.game.id} className="h-full">
+                    <ModelPredictionCard
+                      game={item.game}
+                      preloadedData={item.prediction}
+                      rank={idx + 1}
+                      isLocked={item.prediction.isLocked}
+                    />
                   </div>
                 ))
               ) : (
-                <div className="text-center py-20 bg-slate-900/30 rounded-xl border border-dashed border-slate-800">
+                <div className="col-span-full text-center py-20 bg-slate-900/30 rounded-xl border border-dashed border-slate-800">
                   <p className="text-slate-500">No {selectedSport} games found for analysis.</p>
                 </div>
               )}

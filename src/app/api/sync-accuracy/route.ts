@@ -169,7 +169,7 @@ export async function GET(request: NextRequest) {
                     if (game.sport === 'MLB') {
                         spreadSource = 'Default Line';
                     } else if (game.sport === 'UCL' || game.sport === 'EPL') {
-                        spreadSource = 'Pick\'em (PK)';
+                        spreadSource = 'EVEN';
                     } else {
                         console.log(`[sync-accuracy] SKIP ${aName} @ ${hName} — no spread found in daily_games`);
                         continue;

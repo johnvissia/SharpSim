@@ -55,7 +55,10 @@ export async function getFirebaseAuthToken(): Promise<string> {
     try {
         const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${API_KEY}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': 'Mozilla/5.0'
+            },
             body: JSON.stringify({ returnSecureToken: true })
         });
         if (!res.ok) {
@@ -73,8 +76,20 @@ export async function getFirebaseAuthToken(): Promise<string> {
 }
 
 export async function getRestCollectionDocs<T = any>(collectionName: string, pageSize = 300): Promise<T[]> {
+    let headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' };
+    try {
+        const token = await getFirebaseAuthToken();
+        if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+        }
+    } catch (e) {
+        // Continue without auth header if token fetch fails
+    }
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${pageSize}`;
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetch(url, {
+        cache: 'no-store',
+        headers
+    });
     if (!res.ok) {
         throw new Error(`getRestCollectionDocs failed: ${res.statusText}`);
     }
@@ -107,7 +122,8 @@ export async function updateRestDoc(collectionName: string, docId: string, data:
         method: 'PATCH',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            'Authorization': `Bearer ${token}`,
+            'User-Agent': 'Mozilla/5.0'
         },
         body: JSON.stringify({ fields })
     });
@@ -134,7 +150,8 @@ export async function setRestDoc(collectionName: string, docId: string, data: Re
         method: 'PATCH',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            'Authorization': `Bearer ${token}`,
+            'User-Agent': 'Mozilla/5.0'
         },
         body: JSON.stringify({ fields })
     });
@@ -154,7 +171,8 @@ export async function deleteRestDoc(collectionName: string, docId: string): Prom
     const res = await fetch(url, {
         method: 'DELETE',
         headers: {
-            'Authorization': `Bearer ${token}`
+            'Authorization': `Bearer ${token}`,
+            'User-Agent': 'Mozilla/5.0'
         }
     });
 

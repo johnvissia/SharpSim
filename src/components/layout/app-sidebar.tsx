@@ -12,29 +12,31 @@ import {
   SidebarFooter,
 } from '@/components/ui/sidebar';
 import {
-  LayoutGrid,
+  LayoutDashboard,
   Store,
-  BookUser,
+  GraduationCap,
   Ticket,
   BarChart3,
-  Zap,
-  Target,
+  BrainCircuit,
+  Database,
   History,
+  Target,
   UserRound,
 } from 'lucide-react';
 import { Logo } from '@/components/shared/logo';
 import { AuthButton } from '@/components/auth/auth-button';
 
 const navItems = [
-  { href: '/', label: 'Dashboard', icon: LayoutGrid },
-  { href: '/model', label: 'Model', icon: Zap },
-  { href: '/accuracy', label: 'Accuracy', icon: History },
-  { href: '/prop-hub', label: 'Prop Hub', icon: Target },
-  { href: '/player-props', label: 'Prop Insights', icon: UserRound },
-  { href: '/my-picks', label: 'My Picks', icon: Ticket },
+  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/model', label: 'Models', icon: BrainCircuit },
+  { href: '/my-picks', label: 'Picks', icon: Ticket },
   { href: '/stats', label: 'Stats', icon: BarChart3 },
+  { href: '/data', label: 'Data', icon: Database },
+  { href: '/accuracy', label: 'Accuracy', icon: History },
+  { href: '/player-props', label: 'Props', icon: UserRound },
+  { href: '/prop-hub', label: 'Prop Hub', icon: Target },
   { href: '/store', label: 'Store', icon: Store },
-  { href: '/coaching', label: 'Coaching', icon: BookUser },
+  { href: '/coaching', label: 'Coaching (To Be Continued)', icon: GraduationCap },
 ];
 
 export function AppSidebar() {

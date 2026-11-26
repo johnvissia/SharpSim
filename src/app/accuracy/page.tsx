@@ -317,19 +317,15 @@ export default function AccuracyPage() {
         };
     };
 
-    const formatGameTime = (timeStr: string) => {
+    const formatGameDate = (timeStr: string) => {
         try {
             const d = new Date(timeStr);
             const now = new Date();
             const isToday = d.toLocaleDateString('en-CA') === now.toLocaleDateString('en-CA');
-            
-            const timeFormat = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-            if (isToday) {
-                return `Today • ${timeFormat}`;
-            }
-            return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} • ${timeFormat}`;
+            if (isToday) return 'Today';
+            return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
         } catch {
-            return timeStr;
+            return '';
         }
     };
 
@@ -359,7 +355,7 @@ export default function AccuracyPage() {
         }
         return (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
-                No Play (Slight Edge)
+                No Play
             </span>
         );
     };
@@ -377,9 +373,6 @@ export default function AccuracyPage() {
                         <p className="text-slate-400 text-sm">
                             Independent tracking of automated model predictions vs closing lines and settled scores.
                         </p>
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full">
-                            <Lock className="w-3 h-3" /> Locks permanently 15m before kickoff (anti-tamper)
-                        </span>
                     </div>
                 </div>
 
@@ -589,9 +582,6 @@ export default function AccuracyPage() {
                                 {filteredPredictions.length}
                             </span>
                         </CardTitle>
-                        <p className="text-xs text-slate-400 mt-1">
-                            Snapshot locked before game start. Compare model prediction with closing market line.
-                        </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
@@ -686,10 +676,10 @@ export default function AccuracyPage() {
                                         // Pick spread line calculation
                                         const isHomePick = p.recommendedSide === p.homeTeam;
                                         const pickLine = isHomePick ? p.marketSpread : -p.marketSpread;
-                                        const pickLineDisplay = pickLine > 0 ? `+${pickLine}` : pickLine === 0 ? 'PK' : `${pickLine}`;
+                                        const pickLineDisplay = pickLine > 0 ? `+${pickLine}` : pickLine === 0 ? 'EVEN' : `${pickLine}`;
 
                                         // Original Vegas spread
-                                        const origLineDisplay = p.marketSpread > 0 ? `+${p.marketSpread}` : p.marketSpread === 0 ? 'PK' : `${p.marketSpread}`;
+                                        const origLineDisplay = p.marketSpread > 0 ? `+${p.marketSpread}` : p.marketSpread === 0 ? 'EVEN' : `${p.marketSpread}`;
 
                                         // Edge
                                         const edgeInfo = getEdgeInfo(p);
@@ -700,7 +690,7 @@ export default function AccuracyPage() {
 
                                         return (
                                             <tr key={p.id} className="hover:bg-slate-800/30 transition-colors">
-                                                {/* 1. MATCHUP & TIME */}
+                                                {/* 1. MATCHUP & DATE */}
                                                 <td className="py-4 px-5 align-top">
                                                     <div className="space-y-1.5">
                                                         <div className="flex items-center gap-2">
@@ -708,7 +698,7 @@ export default function AccuracyPage() {
                                                                 {p.sport || 'NFL'}
                                                             </span>
                                                             <span className="text-xs text-slate-400 font-medium">
-                                                                {formatGameTime(p.startTime)}
+                                                                {formatGameDate(p.startTime)}
                                                             </span>
                                                         </div>
                                                         <div className="text-sm font-semibold text-slate-100">
@@ -721,7 +711,7 @@ export default function AccuracyPage() {
 
                                                 {/* 2. RECOMMENDED PICK */}
                                                 <td className="py-4 px-5 align-top">
-                                                    {p.recommendedSide ? (
+                                                    {p.recommendedSide && p.betSignal !== 'No Play' ? (
                                                         <div className="space-y-1.5">
                                                             <div className="flex items-baseline gap-2">
                                                                 <span className="text-base font-black text-white">
@@ -737,7 +727,6 @@ export default function AccuracyPage() {
                                                         </div>
                                                     ) : (
                                                         <div className="space-y-1">
-                                                            <span className="text-xs text-slate-500 font-medium">Pass (No Edge)</span>
                                                             <div>{renderSignalBadge('NO PLAY')}</div>
                                                         </div>
                                                     )}
@@ -751,11 +740,6 @@ export default function AccuracyPage() {
                                                             <span className="font-bold text-slate-200 font-mono">
                                                                 {homeMascot || p.homeTeam} {origLineDisplay}
                                                             </span>
-                                                            {p.spreadSource && p.spreadSource !== 'none' && (
-                                                                <span className="text-[10px] text-slate-500">
-                                                                    ({p.spreadSource})
-                                                                </span>
-                                                            )}
                                                         </div>
                                                         <div className="flex items-center gap-2">
                                                             <span className="text-slate-400 font-medium">Model Project:</span>
@@ -804,9 +788,6 @@ export default function AccuracyPage() {
                                                                 <Clock className="w-3 h-3 text-slate-400" />
                                                                 Pending Game
                                                             </span>
-                                                            <div className="text-[11px] text-slate-500">
-                                                                Locks 15m before kickoff
-                                                            </div>
                                                         </div>
                                                     )}
                                                 </td>
@@ -826,22 +807,22 @@ export default function AccuracyPage() {
                                 
                                 const isHomePick = p.recommendedSide === p.homeTeam;
                                 const pickLine = isHomePick ? p.marketSpread : -p.marketSpread;
-                                const pickLineDisplay = pickLine > 0 ? `+${pickLine}` : pickLine === 0 ? 'PK' : `${pickLine}`;
-                                const origLineDisplay = p.marketSpread > 0 ? `+${p.marketSpread}` : p.marketSpread === 0 ? 'PK' : `${p.marketSpread}`;
+                                const pickLineDisplay = pickLine > 0 ? `+${pickLine}` : pickLine === 0 ? 'EVEN' : `${pickLine}`;
+                                const origLineDisplay = p.marketSpread > 0 ? `+${p.marketSpread}` : p.marketSpread === 0 ? 'EVEN' : `${p.marketSpread}`;
                                 const edgeInfo = getEdgeInfo(p);
                                 const timeUntilStart = p.startTime ? new Date(p.startTime).getTime() - Date.now() : Infinity;
                                 const isLocked = timeUntilStart <= 15 * 60 * 1000;
 
                                 return (
                                     <div key={p.id} className="bg-slate-950/60 rounded-xl border border-slate-800 p-4 space-y-3.5 hover:border-slate-700/80 transition-all shadow-md">
-                                        {/* Card Header: Sport, Time, and Status */}
+                                        {/* Card Header: Sport, Date, and Status */}
                                         <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
                                             <div className="flex items-center gap-2">
                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${getSportBadgeColor(p.sport)}`}>
                                                     {p.sport || 'NFL'}
                                                 </span>
                                                 <span className="text-xs text-slate-400 font-medium">
-                                                    {formatGameTime(p.startTime)}
+                                                    {formatGameDate(p.startTime)}
                                                 </span>
                                             </div>
 

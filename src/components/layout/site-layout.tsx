@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 import { useUser, useFirestore, useDoc, useMemoFirebase, useAuth } from '@/firebase';
 import { useAppMode } from '@/context/AppModeContext';
@@ -27,10 +27,7 @@ import {
   User as UserIcon,
   History,
   Trophy,
-  Shield,
   ChevronDown,
-  CircleDot,
-  Circle,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -46,134 +43,209 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { BetSlip } from '@/components/dashboard/BetSlip';
+import { TabInstructionBanner } from '@/components/shared/TabInstructionBanner';
 
 export const gameModelItems = [
-  { href: '/model?sport=NFL',   id: 'model-nfl',   sport: 'NFL', label: 'NFL Model',    desc: 'Pro Football Spread Engine',       icon: Trophy },
-  { href: '/model?sport=NBA',   id: 'model-nba',   sport: 'NBA', label: 'NBA Model',    desc: 'Basketball Spread & Totals',       icon: CircleDot },
-  { href: '/model?sport=MLB',   id: 'model-mlb',   sport: 'MLB', label: 'MLB Model',    desc: 'Baseball Run Line Simulator',      icon: Circle },
-  { href: '/soccer-cl',         id: 'soccer-cl',   sport: 'UCL', label: 'UCL Model',    desc: 'UEFA Champions League Engine',     icon: Trophy },
-  { href: '/soccer-pl',         id: 'soccer-pl',   sport: 'EPL', label: 'EPL Model',    desc: 'English Premier League Engine',    icon: Shield },
+  { href: '/model', id: 'game-models', label: 'Game Models', desc: 'Rankings & Edge Projections', icon: Trophy },
 ];
 
 export const propModelItems = [
-  { href: '/prop-hub',          id: 'prop-hub',    sport: 'PROPS', label: 'Prop Hub',     desc: 'Player Props Simulator',           icon: Target },
-  { href: '/player-props',      id: 'player-props',sport: 'PROPS', label: 'Prop Insights',desc: 'Individual Prop Trends',          icon: UserIcon },
+  { href: '/player-props', id: 'player-props', label: 'Player Props', desc: 'Individual Lines & Trends', icon: UserIcon },
+  { href: '/prop-hub', id: 'prop-hub', label: 'Prop Hub', desc: 'Player Props Simulator', icon: Target },
 ];
 
 export const modelItems = [...gameModelItems, ...propModelItems];
 
-const mainNavItems = [
-  { href: '/dashboard',   id: 'dashboard',    label: 'Dashboard',     icon: LayoutDashboard },
-  { href: '/my-picks',    id: 'picks',        label: 'Picks',         icon: Ticket },
-  { href: '/stats',       id: 'stats',        label: 'Stats',         icon: BarChart3 },
-  { href: '/data',        id: 'data',         label: 'Data',          icon: Database },
-  { href: '/accuracy',    id: 'accuracy',     label: 'Accuracy',      icon: History },
-  { href: '/store',       id: 'store',        label: 'Store',         icon: ShoppingCart },
-  { href: '/coaching',    id: 'coaching',     label: 'Coaching',      icon: GraduationCap },
-];
-
-const allNavItems = [...mainNavItems, ...modelItems];
-
 function ModelsDropdown({ isRealMoneyMode }: { isRealMoneyMode: boolean }) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const currentSport = searchParams?.get('sport')?.toUpperCase();
+  const isModelActive = pathname === '/model' || pathname === '/player-props' || pathname === '/prop-hub' || pathname === '/soccer-cl' || pathname === '/soccer-pl';
 
-  const isModelActive = pathname === '/model' || pathname === '/soccer-cl' || pathname === '/soccer-pl' || pathname === '/prop-hub' || pathname === '/player-props';
+  return (
+    <div
+      className={cn(
+        'group relative flex items-center rounded-full text-[13px] font-medium transition-all duration-150',
+        isModelActive
+          ? 'text-white bg-slate-800 shadow-sm'
+          : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+      )}
+    >
+      <Link
+        href="/model"
+        className="flex items-center gap-1.5 pl-3.5 pr-1.5 py-1.5 rounded-l-full hover:text-white transition-colors"
+      >
+        <BrainCircuit
+          className={cn(
+            'h-3.5 w-3.5 flex-shrink-0 transition-colors',
+            isModelActive
+              ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
+              : 'text-slate-500 group-hover:text-slate-300'
+          )}
+          strokeWidth={2}
+        />
+        <span>Models</span>
+      </Link>
 
-  const isSubActive = (sub: typeof modelItems[0]) => {
-    if (sub.href.startsWith('/model')) {
-      if (pathname !== '/model') return false;
-      if (sub.sport === currentSport) return true;
-      if (!currentSport && sub.sport === 'NFL') return true;
-      return false;
-    }
-    return pathname === sub.href;
-  };
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="pr-3 pl-1 py-1.5 rounded-r-full hover:bg-slate-700/50 text-slate-400 hover:text-white transition-colors outline-none cursor-pointer"
+            aria-label="Open Models sub-menu"
+          >
+            <ChevronDown className="h-3 w-3 opacity-60 ml-0.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-60 border-slate-800 bg-slate-950/95 backdrop-blur-xl text-slate-200 p-1.5 shadow-2xl rounded-2xl" align="start">
+          <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-2.5 py-1">
+            Game Projections
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator className="bg-slate-800/60 my-1" />
+          <DropdownMenuItem asChild className="cursor-pointer rounded-xl">
+            <Link
+              href="/model"
+              className={cn(
+                "flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors",
+                pathname === '/model' ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
+              )}
+            >
+              <Trophy className={cn("h-4 w-4 shrink-0", pathname === '/model' ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
+              <div className="flex flex-col">
+                <span className="text-white text-xs">Game Models</span>
+                <span className="text-[10px] text-slate-500">Rankings &amp; Edge Projections</span>
+              </div>
+            </Link>
+          </DropdownMenuItem>
+
+          <DropdownMenuSeparator className="bg-slate-800/60 my-1.5" />
+          <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-2.5 py-1">
+            Player Props
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator className="bg-slate-800/60 my-1" />
+          {propModelItems.map((sub) => {
+            const SubIcon = sub.icon;
+            const active = pathname === sub.href;
+            return (
+              <DropdownMenuItem key={sub.id} asChild className="cursor-pointer rounded-xl">
+                <Link
+                  href={sub.href}
+                  className={cn(
+                    "flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors",
+                    active ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
+                  )}
+                >
+                  <SubIcon className={cn("h-4 w-4 shrink-0", active ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
+                  <div className="flex flex-col">
+                    <span className="text-white text-xs">{sub.label}</span>
+                    <span className="text-[10px] text-slate-500">{sub.desc}</span>
+                  </div>
+                </Link>
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {isModelActive && (
+        <span
+          className={cn(
+            "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-5 rounded-full transition-colors",
+            isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
+function ResearchDropdown({ isRealMoneyMode }: { isRealMoneyMode: boolean }) {
+  const pathname = usePathname();
+  const isResearchActive = pathname === '/stats' || pathname === '/data' || pathname === '/accuracy';
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           className={cn(
-            'group relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-all duration-150 outline-none cursor-pointer',
-            isModelActive
-              ? 'text-white bg-slate-800'
+            'group relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-all duration-150 outline-none cursor-pointer',
+            isResearchActive
+              ? 'text-white bg-slate-800 shadow-sm'
               : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
           )}
         >
-          <BrainCircuit
+          <BarChart3
             className={cn(
               'h-3.5 w-3.5 flex-shrink-0 transition-colors',
-              isModelActive 
+              isResearchActive
                 ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
                 : 'text-slate-500 group-hover:text-slate-300'
             )}
             strokeWidth={2}
           />
-          <span>Models</span>
+          <span>Research</span>
           <ChevronDown className="h-3 w-3 opacity-60 ml-0.5" />
-          {isModelActive && (
-            <span className={cn(
-              "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
-              isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
-            )} />
+          {isResearchActive && (
+            <span
+              className={cn(
+                "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
+                isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
+              )}
+            />
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-64 border-slate-800 bg-slate-950/95 backdrop-blur-xl text-slate-200 p-1.5 shadow-2xl" align="start">
+      <DropdownMenuContent className="w-56 border-slate-800 bg-slate-950/95 backdrop-blur-xl text-slate-200 p-1.5 shadow-2xl rounded-2xl" align="start">
         <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-2.5 py-1">
-          League Simulators
+          Analytics &amp; Historical Data
         </DropdownMenuLabel>
         <DropdownMenuSeparator className="bg-slate-800/60 my-1" />
-        {gameModelItems.map((sub) => {
-          const SubIcon = sub.icon;
-          const active = isSubActive(sub);
-          return (
-            <DropdownMenuItem key={sub.id} asChild className="cursor-pointer">
-              <Link
-                href={sub.href}
-                className={cn(
-                  "flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors",
-                  active ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
-                )}
-              >
-                <SubIcon className={cn("h-4 w-4 shrink-0", active ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
-                <div className="flex flex-col">
-                  <span className="text-white text-xs">{sub.label}</span>
-                  <span className="text-[10px] text-slate-500">{sub.desc}</span>
-                </div>
-              </Link>
-            </DropdownMenuItem>
-          );
-        })}
 
-        <DropdownMenuSeparator className="bg-slate-800/60 my-1.5" />
-        <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-2.5 py-1">
-          Player Props
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator className="bg-slate-800/60 my-1" />
-        {propModelItems.map((sub) => {
-          const SubIcon = sub.icon;
-          const active = isSubActive(sub);
-          return (
-            <DropdownMenuItem key={sub.id} asChild className="cursor-pointer">
-              <Link
-                href={sub.href}
-                className={cn(
-                  "flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors",
-                  active ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
-                )}
-              >
-                <SubIcon className={cn("h-4 w-4 shrink-0", active ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
-                <div className="flex flex-col">
-                  <span className="text-white text-xs">{sub.label}</span>
-                  <span className="text-[10px] text-slate-500">{sub.desc}</span>
-                </div>
-              </Link>
-            </DropdownMenuItem>
-          );
-        })}
+        <DropdownMenuItem asChild className="cursor-pointer rounded-xl">
+          <Link
+            href="/stats"
+            className={cn(
+              "flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors",
+              pathname === '/stats' ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
+            )}
+          >
+            <BarChart3 className={cn("h-4 w-4 shrink-0", pathname === '/stats' ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
+            <div className="flex flex-col">
+              <span className="text-white text-xs">Stats</span>
+              <span className="text-[10px] text-slate-500">Personal betting ROI &amp; bankroll</span>
+            </div>
+          </Link>
+        </DropdownMenuItem>
+
+        <DropdownMenuItem asChild className="cursor-pointer rounded-xl">
+          <Link
+            href="/data"
+            className={cn(
+              "flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors",
+              pathname === '/data' ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
+            )}
+          >
+            <Database className={cn("h-4 w-4 shrink-0", pathname === '/data' ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
+            <div className="flex flex-col">
+              <span className="text-white text-xs">Data</span>
+              <span className="text-[10px] text-slate-500">Feeds, ratings &amp; sync engine</span>
+            </div>
+          </Link>
+        </DropdownMenuItem>
+
+        <DropdownMenuItem asChild className="cursor-pointer rounded-xl">
+          <Link
+            href="/accuracy"
+            className={cn(
+              "flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors",
+              pathname === '/accuracy' ? "bg-slate-800 text-white font-bold" : "text-slate-400 hover:text-white hover:bg-slate-900"
+            )}
+          >
+            <History className={cn("h-4 w-4 shrink-0", pathname === '/accuracy' ? (isRealMoneyMode ? "text-emerald-400" : "text-brand-400") : "text-slate-500")} />
+            <div className="flex flex-col">
+              <span className="text-white text-xs">Accuracy</span>
+              <span className="text-[10px] text-slate-500">Historical model grading &amp; hit rates</span>
+            </div>
+          </Link>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -205,12 +277,8 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
   );
   const { data: userProfile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
 
-  const getActiveId = () => {
-    if (!pathname || pathname === '/') return 'home';
-    const segment = pathname.split('/')[1];
-    return mainNavItems.find(item => item.href === `/${segment}`)?.id ?? '';
-  };
-  const activeId = getActiveId();
+  const isDashboardActive = pathname === '/dashboard';
+  const isPicksActive = pathname === '/my-picks';
   const showNav = !isPublicPath;
 
   let content = children;
@@ -226,10 +294,12 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className={cn(
-      "min-h-screen bg-slate-950 text-slate-100 font-sans transition-colors duration-500",
-      isRealMoneyMode && "selection:bg-emerald-500/30"
-    )}>
+    <div
+      className={cn(
+        "min-h-screen bg-slate-950 text-slate-100 font-sans transition-colors duration-500",
+        isRealMoneyMode && "selection:bg-emerald-500/30"
+      )}
+    >
       {/* ── Real Money Mode Watermark Banner ── */}
       {isRealMoneyMode && (
         <div className="fixed top-0 left-0 right-0 z-[100] h-6 bg-emerald-500/10 backdrop-blur-sm pointer-events-none flex items-center justify-center overflow-hidden border-b border-emerald-500/20">
@@ -245,162 +315,194 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
       )}
 
       {showNav && (
-        <header className={cn(
-          "sticky top-0 z-30 w-full border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-xl transition-all duration-300",
-          isRealMoneyMode && "mt-6 border-emerald-500/20 shadow-[0_4px_20px_-4px_rgba(16,185,129,0.1)]"
-        )}>
+        <header
+          className={cn(
+            "sticky top-0 z-30 w-full border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-xl transition-all duration-300",
+            isRealMoneyMode && "mt-6 border-emerald-500/20 shadow-[0_4px_20px_-4px_rgba(16,185,129,0.1)]"
+          )}
+        >
           <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-6 px-6">
 
             {/* ── Brand ── */}
             <Link href="/dashboard" className="flex items-center gap-2.5 flex-shrink-0 group">
-              <div className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-lg shadow-lg transition-all group-hover:scale-105",
-                isRealMoneyMode 
-                  ? "bg-emerald-500 shadow-emerald-500/30" 
-                  : "bg-brand-500 shadow-brand-500/30"
-              )}>
+              <div
+                className={cn(
+                  "flex h-8 w-8 items-center justify-center rounded-xl shadow-lg transition-all group-hover:scale-105",
+                  isRealMoneyMode
+                    ? "bg-emerald-500 shadow-emerald-500/30"
+                    : "bg-brand-500 shadow-brand-500/30"
+                )}
+              >
                 <Zap className="h-4.5 w-4.5 text-white" strokeWidth={2.5} />
               </div>
               <span className="text-[15px] font-bold tracking-tight text-white">
-                Sharp<span className={cn(
-                  "transition-colors",
-                  isRealMoneyMode ? "text-emerald-400" : "text-brand-400"
-                )}>Sim</span>
+                Sharp<span
+                  className={cn(
+                    "transition-colors",
+                    isRealMoneyMode ? "text-emerald-400" : "text-brand-400"
+                  )}
+                >Sim</span>
               </span>
             </Link>
 
             {/* ── Divider ── */}
             <div className="h-5 w-px bg-slate-800 flex-shrink-0" />
 
-            {/* ── Nav links ── */}
-            <nav className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto no-scrollbar py-1">
-              {/* Main items before Models */}
-              {mainNavItems.slice(0, 4).map((item) => {
-                const isActive = activeId === item.id;
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.id}
-                    href={item.href}
+            {/* ── Consolidated Nav links (4 core items with rounded-full pill styling) ── */}
+            <nav className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar py-1">
+              {/* 1. Dashboard */}
+              <Link
+                href="/dashboard"
+                className={cn(
+                  'group relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-all duration-150',
+                  isDashboardActive
+                    ? 'text-white bg-slate-800 shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                )}
+              >
+                <LayoutDashboard
+                  className={cn(
+                    'h-3.5 w-3.5 flex-shrink-0 transition-colors',
+                    isDashboardActive
+                      ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
+                      : 'text-slate-500 group-hover:text-slate-300'
+                  )}
+                  strokeWidth={2}
+                />
+                <span>Dashboard</span>
+                {isDashboardActive && (
+                  <span
                     className={cn(
-                      'group relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-all duration-150',
-                      isActive
-                        ? 'text-white bg-slate-800'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                      "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
+                      isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
                     )}
-                  >
-                    <Icon
-                      className={cn(
-                        'h-3.5 w-3.5 flex-shrink-0 transition-colors',
-                        isActive 
-                          ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
-                          : 'text-slate-500 group-hover:text-slate-300'
-                      )}
-                      strokeWidth={2}
-                    />
-                    {item.label}
-                    {isActive && (
-                      <span className={cn(
-                        "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
-                        isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
-                      )} />
-                    )}
-                  </Link>
-                );
-              })}
+                  />
+                )}
+              </Link>
 
-              {/* ── Models Dropdown ── */}
-              <Suspense fallback={
-                <div className="flex items-center gap-1.5 px-3 py-1.5 text-slate-400 text-[13px] font-medium">
-                  <BrainCircuit className="h-3.5 w-3.5 text-slate-500" strokeWidth={2} />
-                  <span>Models</span>
-                  <ChevronDown className="h-3 w-3 opacity-60 ml-0.5" />
-                </div>
-              }>
+              {/* 2. Models (Straight to Model Rankings + Sub-menu) */}
+              <Suspense
+                fallback={
+                  <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-slate-400 text-[13px] font-medium rounded-full">
+                    <BrainCircuit className="h-3.5 w-3.5 text-slate-500" strokeWidth={2} />
+                    <span>Models</span>
+                  </div>
+                }
+              >
                 <ModelsDropdown isRealMoneyMode={isRealMoneyMode} />
               </Suspense>
 
-              {/* Main items after Models */}
-              {mainNavItems.slice(4).map((item) => {
-                const isActive = activeId === item.id;
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.id}
-                    href={item.href}
+              {/* 3. Picks */}
+              <Link
+                href="/my-picks"
+                className={cn(
+                  'group relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-all duration-150',
+                  isPicksActive
+                    ? 'text-white bg-slate-800 shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                )}
+              >
+                <Ticket
+                  className={cn(
+                    'h-3.5 w-3.5 flex-shrink-0 transition-colors',
+                    isPicksActive
+                      ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
+                      : 'text-slate-500 group-hover:text-slate-300'
+                  )}
+                  strokeWidth={2}
+                />
+                <span>Picks</span>
+                {isPicksActive && (
+                  <span
                     className={cn(
-                      'group relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-all duration-150',
-                      isActive
-                        ? 'text-white bg-slate-800'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                      "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
+                      isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
                     )}
-                  >
-                    <Icon
-                      className={cn(
-                        'h-3.5 w-3.5 flex-shrink-0 transition-colors',
-                        isActive 
-                          ? (isRealMoneyMode ? 'text-emerald-400' : 'text-brand-400')
-                          : 'text-slate-500 group-hover:text-slate-300'
-                      )}
-                      strokeWidth={2}
-                    />
-                    {item.label}
-                    {isActive && (
-                      <span className={cn(
-                        "absolute bottom-0 left-1/2 -translate-x-1/2 h-0.5 w-4 rounded-full transition-colors",
-                        isRealMoneyMode ? "bg-emerald-400" : "bg-brand-400"
-                      )} />
-                    )}
-                  </Link>
-                );
-              })}
+                  />
+                )}
+              </Link>
+
+              {/* 4. Research (Stats, Data, Accuracy) */}
+              <Suspense
+                fallback={
+                  <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-slate-400 text-[13px] font-medium rounded-full">
+                    <BarChart3 className="h-3.5 w-3.5 text-slate-500" strokeWidth={2} />
+                    <span>Research</span>
+                  </div>
+                }
+              >
+                <ResearchDropdown isRealMoneyMode={isRealMoneyMode} />
+              </Suspense>
             </nav>
 
             {/* ── User controls ── */}
             <div className="flex-shrink-0 flex items-center gap-3 ml-auto pl-3 bg-slate-950 z-20">
-              {/* ── Mode Toggle ── */}
-              <div className="flex items-center gap-2 bg-slate-900/50 border border-slate-800/50 px-2.5 py-1 rounded-full">
-                <div className={cn(
-                  "flex h-5 w-5 items-center justify-center rounded-full transition-colors",
-                  !isRealMoneyMode ? "text-brand-400" : "text-slate-600"
-                )}>
+              {/* ── Real Money Mode Toggle Switch (Brought Back in a Sleek Pill) ── */}
+              <div
+                className="flex items-center gap-2 bg-slate-900/80 border border-slate-800 px-3 py-1 rounded-full shadow-inner"
+                title={`Real Money Mode: ${isRealMoneyMode ? 'Active (Live)' : 'Off (Simulation Mode)'}`}
+              >
+                <div
+                  className={cn(
+                    "flex items-center gap-1.5 text-xs font-semibold transition-colors",
+                    !isRealMoneyMode ? "text-brand-400 font-bold" : "text-slate-500"
+                  )}
+                >
                   <Gamepad2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Sim</span>
                 </div>
-                <Switch 
-                  checked={isRealMoneyMode} 
+
+                <Switch
+                  checked={isRealMoneyMode}
                   onCheckedChange={toggleRealMoneyMode}
                   className={cn(
                     "data-[state=checked]:bg-emerald-500",
-                    "data-[state=unchecked]:bg-brand-500"
+                    "data-[state=unchecked]:bg-brand-500",
+                    "cursor-pointer"
                   )}
+                  aria-label="Toggle Real Money Mode"
                 />
-                <div className={cn(
-                  "flex h-5 w-5 items-center justify-center rounded-full transition-colors",
-                  isRealMoneyMode ? "text-emerald-400" : "text-slate-600"
-                )}>
+
+                <div
+                  className={cn(
+                    "flex items-center gap-1.5 text-xs font-semibold transition-colors",
+                    isRealMoneyMode ? "text-emerald-400 font-bold" : "text-slate-500"
+                  )}
+                >
                   <Wallet className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Live</span>
                 </div>
               </div>
 
+              {/* ── Coin Balance / Subtle Store Link (Pill Styled) ── */}
               <div className="flex items-center gap-2">
                 {isUserLoading || isProfileLoading ? (
-                  <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg">
+                  <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-full">
                     <Skeleton className="h-4 w-4 rounded-full" />
                     <Skeleton className="h-4 w-14" />
                   </div>
                 ) : userProfile ? (
-                  <div className="flex items-center gap-1.5 bg-slate-800/80 border border-slate-700/60 px-3 py-1.5 rounded-lg text-sm font-semibold text-amber-400">
+                  <Link
+                    href="/store"
+                    className="flex items-center gap-1.5 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 px-3.5 py-1.5 rounded-full text-sm font-semibold text-amber-400 transition-colors shadow-sm"
+                    title="Open Store & Top Up Coins"
+                  >
                     <Coins className="h-4 w-4" />
                     <span>{userProfile.balance.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
-                  </div>
+                  </Link>
                 ) : null}
 
+                {/* ── Profile Dropdown (Includes Store & Coaching) ── */}
                 {isUserLoading ? (
-                  <Skeleton className="h-8 w-20 rounded-lg" />
+                  <Skeleton className="h-8 w-8 rounded-full" />
                 ) : user ? (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="sm" className="relative h-8 w-8 rounded-full border border-slate-700/50 hover:bg-slate-800">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="relative h-8 w-8 rounded-full border border-slate-700/50 hover:bg-slate-800 cursor-pointer"
+                      >
                         <Avatar className="h-7 w-7">
                           {user.photoURL && <AvatarImage src={user.photoURL} alt={user.displayName || 'User'} />}
                           <AvatarFallback className="bg-slate-800 text-slate-300">
@@ -409,20 +511,64 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                         </Avatar>
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent className="w-56 mt-1 border-slate-800/80 bg-slate-950/95 backdrop-blur-xl text-slate-200 shadow-xl" align="end" forceMount>
-                      <DropdownMenuLabel className="font-normal">
+                    <DropdownMenuContent
+                      className="w-60 mt-1 border-slate-800/80 bg-slate-950/95 backdrop-blur-xl text-slate-200 shadow-xl rounded-2xl p-1.5"
+                      align="end"
+                      forceMount
+                    >
+                      <DropdownMenuLabel className="font-normal px-2.5 py-1.5">
                         <div className="flex flex-col space-y-1">
-                          <p className="text-sm font-medium leading-none text-slate-100">{user.isAnonymous ? "Anonymous User" : user.displayName || 'User'}</p>
+                          <p className="text-sm font-medium leading-none text-slate-100">
+                            {user.isAnonymous ? "Anonymous User" : user.displayName || 'User'}
+                          </p>
                           {user.email && <p className="text-xs leading-none text-slate-400">{user.email}</p>}
                         </div>
                       </DropdownMenuLabel>
                       <DropdownMenuSeparator className="bg-slate-800/80" />
-                      <DropdownMenuItem className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-slate-300" onClick={() => router.push('/settings')}>
-                        <Settings className="mr-2 h-4 w-4" />
+
+                      {/* Store */}
+                      <DropdownMenuItem asChild className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-slate-300 rounded-xl">
+                        <Link href="/store" className="flex items-center justify-between w-full px-2 py-1.5">
+                          <div className="flex items-center">
+                            <ShoppingCart className="mr-2.5 h-4 w-4 text-amber-400" />
+                            <span>Store</span>
+                          </div>
+                          <span className="text-[10px] font-bold bg-amber-400/10 text-amber-300 border border-amber-400/20 px-1.5 py-0.5 rounded-full">
+                            Coins
+                          </span>
+                        </Link>
+                      </DropdownMenuItem>
+
+                      {/* Coaching (To Be Continued) */}
+                      <DropdownMenuItem asChild className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-slate-300 rounded-xl">
+                        <Link href="/coaching" className="flex items-center justify-between w-full px-2 py-1.5">
+                          <div className="flex items-center">
+                            <GraduationCap className="mr-2.5 h-4 w-4 text-indigo-400" />
+                            <span>Coaching</span>
+                          </div>
+                          <span className="text-[9px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.5 rounded-full">
+                            To Be Continued
+                          </span>
+                        </Link>
+                      </DropdownMenuItem>
+
+                      <DropdownMenuSeparator className="bg-slate-800/80" />
+
+                      {/* Settings */}
+                      <DropdownMenuItem
+                        className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-slate-300 rounded-xl px-2 py-1.5"
+                        onClick={() => router.push('/settings')}
+                      >
+                        <Settings className="mr-2.5 h-4 w-4 text-slate-400" />
                         <span>Settings</span>
                       </DropdownMenuItem>
-                      <DropdownMenuItem className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-rose-400 focus:text-rose-400" onClick={() => signOut(auth)}>
-                        <LogOut className="mr-2 h-4 w-4" />
+
+                      {/* Log out */}
+                      <DropdownMenuItem
+                        className="cursor-pointer hover:bg-slate-800/80 focus:bg-slate-800/80 text-rose-400 focus:text-rose-400 rounded-xl px-2 py-1.5"
+                        onClick={() => signOut(auth)}
+                      >
+                        <LogOut className="mr-2.5 h-4 w-4" />
                         <span>Log out</span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -432,8 +578,8 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                     asChild
                     size="sm"
                     className={cn(
-                      "text-white rounded-lg h-8 px-4 text-[13px] font-semibold shadow-lg transition-all",
-                      isRealMoneyMode 
+                      "text-white rounded-full h-8 px-4 text-[13px] font-semibold shadow-lg transition-all",
+                      isRealMoneyMode
                         ? "bg-emerald-500 hover:bg-emerald-400 shadow-emerald-500/20"
                         : "bg-brand-500 hover:bg-brand-400 shadow-brand-500/20"
                     )}
@@ -450,7 +596,10 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
       )}
-      <main className="mx-auto max-w-[1400px] px-6 py-6">{content}</main>
+      <main className="mx-auto max-w-[1400px] px-6 py-6">
+        {showNav && <TabInstructionBanner />}
+        {content}
+      </main>
       {showNav && <BetSlip />}
     </div>
   );
