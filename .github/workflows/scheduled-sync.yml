@@ -1,21 +1,28 @@
-name: Scheduled Auto-Sync & Grading
+name: Master Daily Sync & Grading
 
 on:
   schedule:
-    # Runs every 15 minutes automatically
-    - cron: '*/15 * * * *'
-  # Allows triggering manually from the Actions tab
+    # 09:00 UTC = 4:00 AM EST (Runs exactly once per day)
+    - cron: '0 9 * * *'
+  # Allows triggering manually anytime from the GitHub Actions tab
   workflow_dispatch:
 
 jobs:
-  auto_sync:
+  daily_sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Auto-Sync (Odds & Grading)
-        run: |
-          URL="${{ secrets.PROD_URL }}"
-          if [ -z "$URL" ]; then
-            URL="https://sharpsim.vercel.app"
-          fi
-          curl -s -X GET "$URL/api/auto-sync"
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Master Daily Sync
+        env:
+          NEXT_PUBLIC_FIREBASE_API_KEY: ${{ secrets.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUpRKM1-KZB0dg36_0WBSQE' }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498' }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          node scripts/daily_master_sync.js

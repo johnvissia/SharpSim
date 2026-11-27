@@ -244,68 +244,99 @@ export async function deleteRestDoc(collectionName: string, docId: string): Prom
     return true;
 }
 
+let adminSdkAvailable: boolean | null = null;
+
+function checkAdminSdkFailure(err: any) {
+    if (err?.message?.includes('16 UNAUTHENTICATED') || err?.code === 16) {
+        adminSdkAvailable = false;
+    }
+}
+
 /**
  * Resilient helper to fetch a single document: tries Admin SDK first, falls back to REST
  */
 export async function resilientGetDoc<T = any>(collectionName: string, docId: string, authToken?: string): Promise<T | null> {
-    try {
-        const doc = await db.collection(collectionName).doc(docId).get();
-        if (doc.exists) return { id: doc.id, ...doc.data() } as T;
-        return null;
-    } catch (err: any) {
-        console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
-        return await getRestDoc<T>(collectionName, docId, authToken);
+    if (adminSdkAvailable !== false) {
+        try {
+            const doc = await db.collection(collectionName).doc(docId).get();
+            adminSdkAvailable = true;
+            if (doc.exists) return { id: doc.id, ...doc.data() } as T;
+            return null;
+        } catch (err: any) {
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
+        }
     }
+    return await getRestDoc<T>(collectionName, docId, authToken);
 }
 
 /**
  * Resilient helper to fetch a collection: tries Admin SDK first, falls back to REST
  */
 export async function resilientGetCollection<T = any>(collectionName: string, limit = 500): Promise<T[]> {
-    try {
-        const snap = await db.collection(collectionName).limit(limit).get();
-        return snap.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
-        })) as T[];
-    } catch (err: any) {
-        console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}, falling back to REST:`, err.message);
-        return await getRestCollectionDocs<T>(collectionName, limit);
+    if (adminSdkAvailable !== false) {
+        try {
+            const snap = await db.collection(collectionName).limit(limit).get();
+            adminSdkAvailable = true;
+            return snap.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data()
+            })) as T[];
+        } catch (err: any) {
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}, falling back to REST:`, err.message);
+        }
     }
+    return await getRestCollectionDocs<T>(collectionName, limit);
 }
 
 /**
  * Resilient helper to update a document: tries Admin SDK first, falls back to REST
  */
 export async function resilientUpdateDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<void> {
-    try {
-        await db.collection(collectionName).doc(docId).update(data);
-    } catch (err: any) {
-        console.warn(`[firestore-rest] Admin SDK update failed on ${docId}, falling back to REST:`, err.message);
-        await updateRestDoc(collectionName, docId, data);
+    if (adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).update(data);
+            adminSdkAvailable = true;
+            return;
+        } catch (err: any) {
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK update failed on ${docId}, falling back to REST:`, err.message);
+        }
     }
+    await updateRestDoc(collectionName, docId, data);
 }
 
 /**
  * Resilient helper to set a document: tries Admin SDK first, falls back to REST
  */
 export async function resilientSetDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<void> {
-    try {
-        await db.collection(collectionName).doc(docId).set(data);
-    } catch (err: any) {
-        console.warn(`[firestore-rest] Admin SDK set failed on ${docId}, falling back to REST:`, err.message);
-        await setRestDoc(collectionName, docId, data);
+    if (adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).set(data);
+            adminSdkAvailable = true;
+            return;
+        } catch (err: any) {
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK set failed on ${docId}, falling back to REST:`, err.message);
+        }
     }
+    await setRestDoc(collectionName, docId, data);
 }
 
 /**
  * Resilient helper to delete a document: tries Admin SDK first, falls back to REST
  */
 export async function resilientDeleteDoc(collectionName: string, docId: string): Promise<void> {
-    try {
-        await db.collection(collectionName).doc(docId).delete();
-    } catch (err: any) {
-        console.warn(`[firestore-rest] Admin SDK delete failed on ${docId}, falling back to REST:`, err.message);
-        await deleteRestDoc(collectionName, docId);
+    if (adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).delete();
+            adminSdkAvailable = true;
+            return;
+        } catch (err: any) {
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK delete failed on ${docId}, falling back to REST:`, err.message);
+        }
     }
+    await deleteRestDoc(collectionName, docId);
 }

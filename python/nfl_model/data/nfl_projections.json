@@ -1,1118 +1,511 @@
 {
-  "generated_at": "2026-11-17T19:39:33.590210+00:00",
+  "generated_at": "2026-11-26T23:16:55.910694+00:00",
   "sport": "NFL",
   "simulations_per_game": 25000,
-  "total_games": 13,
+  "total_games": 5,
   "games": [
     {
-      "game_id": "401873053",
-      "matchup": "New England Patriots @ Detroit Lions",
-      "home_team": "Detroit Lions",
-      "away_team": "New England Patriots",
-      "start_time": "2026-11-15T14:30Z",
+      "game_id": "401873080",
+      "matchup": "Philadelphia Eagles @ Dallas Cowboys",
+      "home_team": "Dallas Cowboys",
+      "away_team": "Philadelphia Eagles",
+      "start_time": "2026-11-26T21:30Z",
       "week": 7,
       "consensus_spread": 0.0,
-      "projected_spread": -23.96,
-      "spread_edge": 23.96,
+      "projected_spread": 8.95,
+      "spread_edge": -8.95,
       "consensus_total": 44.0,
-      "projected_total": 50.21,
-      "total_edge": 6.21,
-      "home_win_prob": 92.0,
-      "away_win_prob": 7.9,
+      "projected_total": 59.57,
+      "total_edge": 15.57,
+      "home_win_prob": 31.8,
+      "away_win_prob": 68.0,
       "primary_signal": "ELITE VALUE",
-      "recommended_side": "Detroit Lions",
+      "recommended_side": "Philadelphia Eagles",
       "best_bet": {
-        "selection": "Detroit Lions PK",
-        "market_type": "spread",
-        "ev_percent": 75.76,
+        "selection": "Over 44.0",
+        "market_type": "total",
+        "ev_percent": 50.31,
         "quarter_kelly": 5.0,
         "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -24.0 vs market +0.0 (+24.0 pt edge). P(Cover)=92.0%, EV=+75.8%. Crosses Key Number 3/7."
+        "rationale": "Model projects 59.6 total pts vs market 44.0. EV=+50.3%."
       },
       "all_signals": [
         {
-          "selection": "Detroit Lions PK",
+          "selection": "Dallas Cowboys PK",
           "market": "spread",
-          "ev": 75.76,
-          "p_win": 92.0,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "New England Patriots PK",
-          "market": "spread",
-          "ev": -84.85,
-          "p_win": 7.9,
+          "ev": -39.09,
+          "p_win": 31.8,
           "signal": "No Play",
           "actionable": false
         },
         {
+          "selection": "Philadelphia Eagles PK",
+          "market": "spread",
+          "ev": 30.01,
+          "p_win": 68.0,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        },
+        {
           "selection": "Over 44.0",
           "market": "total",
-          "ev": 17.47,
-          "p_win": 60.0,
+          "ev": 50.31,
+          "p_win": 77.6,
           "signal": "ELITE VALUE",
           "actionable": true
         },
         {
           "selection": "Under 44.0",
           "market": "total",
-          "ev": -26.29,
-          "p_win": 37.1,
+          "ev": -59.21,
+          "p_win": 20.2,
+          "signal": "No Play",
+          "actionable": false
+        },
+        {
+          "selection": "Philadelphia Eagles ML (-110)",
+          "market": "moneyline",
+          "ev": 27.65,
+          "p_win": 68.0,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        }
+      ],
+      "key_number_shares": {
+        "3": 0.0596,
+        "7": 0.0482,
+        "6": 0.045,
+        "10": 0.041,
+        "14": 0.0379,
+        "4": 0.0401,
+        "1": 0.0372,
+        "17": 0.033,
+        "2": 0.0294,
+        "8": 0.0301,
+        "11": 0.0355,
+        "13": 0.0329,
+        "9": 0.028,
+        "5": 0.0287,
+        "16": 0.0231
+      },
+      "edge_crosses_primary_key": true,
+      "components": {
+        "home_epa_pts": 23.3,
+        "away_epa_pts": 32.02,
+        "hca_pts": 2.9,
+        "situational_hca_breakdown": {
+          "base_hca": 1.65,
+          "short_rest_road_penalty": 1.25
+        },
+        "weather_points_deduction": 0.0,
+        "home_injuries": [
+          "OL Tyler Booker (G) OUT",
+          "OL starter out (-0.50 pts)",
+          "5 defensive starters OUT (+1.5 pts allowed)"
+        ],
+        "away_injuries": [
+          "OL Ajani Cornelius (OT) OUT",
+          "OL starter out (-0.50 pts)",
+          "4 defensive starters OUT (+1.4 pts allowed)"
+        ]
+      }
+    },
+    {
+      "game_id": "401873081",
+      "matchup": "Chicago Bears @ Detroit Lions",
+      "home_team": "Detroit Lions",
+      "away_team": "Chicago Bears",
+      "start_time": "2026-11-26T18:00Z",
+      "week": 7,
+      "consensus_spread": 0.0,
+      "projected_spread": -17.77,
+      "spread_edge": 17.77,
+      "consensus_total": 44.0,
+      "projected_total": 49.82,
+      "total_edge": 5.82,
+      "home_win_prob": 84.9,
+      "away_win_prob": 15.0,
+      "primary_signal": "ELITE VALUE",
+      "recommended_side": "Detroit Lions",
+      "best_bet": {
+        "selection": "Detroit Lions PK",
+        "market_type": "spread",
+        "ev_percent": 62.25,
+        "quarter_kelly": 5.0,
+        "signal_tier": "ELITE VALUE",
+        "rationale": "Model projects -17.8 vs market +0.0 (+17.8 pt edge). P(Cover)=84.9%, EV=+62.2%. Crosses Key Number 3/7."
+      },
+      "all_signals": [
+        {
+          "selection": "Detroit Lions PK",
+          "market": "spread",
+          "ev": 62.25,
+          "p_win": 84.9,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        },
+        {
+          "selection": "Chicago Bears PK",
+          "market": "spread",
+          "ev": -71.33,
+          "p_win": 15.0,
+          "signal": "No Play",
+          "actionable": false
+        },
+        {
+          "selection": "Over 44.0",
+          "market": "total",
+          "ev": 16.07,
+          "p_win": 59.2,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        },
+        {
+          "selection": "Under 44.0",
+          "market": "total",
+          "ev": -24.88,
+          "p_win": 37.8,
           "signal": "No Play",
           "actionable": false
         },
         {
           "selection": "Detroit Lions ML (-110)",
           "market": "moneyline",
-          "ev": 74.39,
-          "p_win": 92.0,
+          "ev": 60.27,
+          "p_win": 84.9,
           "signal": "ELITE VALUE",
           "actionable": true
         }
       ],
       "key_number_shares": {
-        "3": 0.0328,
-        "7": 0.0254,
-        "6": 0.024,
-        "10": 0.0295,
-        "14": 0.0279,
-        "4": 0.0193,
-        "1": 0.0161,
-        "17": 0.0315,
-        "2": 0.0133,
-        "8": 0.0148,
-        "11": 0.0198,
-        "13": 0.0274,
-        "9": 0.0167,
-        "5": 0.0119,
-        "16": 0.022
+        "3": 0.0484,
+        "7": 0.0382,
+        "6": 0.0361,
+        "10": 0.0365,
+        "14": 0.0336,
+        "4": 0.0302,
+        "1": 0.0247,
+        "17": 0.0326,
+        "2": 0.0202,
+        "8": 0.0242,
+        "11": 0.0265,
+        "13": 0.0319,
+        "9": 0.0215,
+        "5": 0.0192,
+        "16": 0.0243
       },
       "edge_crosses_primary_key": true,
       "components": {
-        "home_epa_pts": 34.63,
-        "away_epa_pts": 11.78,
-        "hca_pts": 0.5,
+        "home_epa_pts": 31.4,
+        "away_epa_pts": 14.51,
+        "hca_pts": 2.9,
         "situational_hca_breakdown": {
           "base_hca": 1.65,
-          "international_site": -1.15
+          "short_rest_road_penalty": 1.25
         },
         "weather_points_deduction": 0.0,
         "home_injuries": [
-          "OL Cade Mays (C) OUT",
-          "OL starter out (-0.50 pts)",
-          "4 defensive starters OUT (+1.4 pts allowed)"
+          "6 defensive starters OUT (+1.5 pts allowed)"
         ],
         "away_injuries": [
-          "OL Ben Brown (C) OUT",
-          "Starting QB Drake Maye is OUT (-0.7 pts)",
+          "Starting QB Caleb Williams is Questionable (-1.2 pts)",
+          "OL Jordan McFadden (G) OUT",
           "OL starter out (-0.50 pts)",
-          "2 defensive starters OUT (+0.7 pts allowed)"
+          "4 defensive starters OUT (+1.4 pts allowed)"
         ]
       }
     },
     {
-      "game_id": "401873058",
-      "matchup": "Kansas City Chiefs @ Atlanta Falcons",
-      "home_team": "Atlanta Falcons",
+      "game_id": "401873082",
+      "matchup": "Kansas City Chiefs @ Buffalo Bills",
+      "home_team": "Buffalo Bills",
       "away_team": "Kansas City Chiefs",
-      "start_time": "2026-11-15T18:00Z",
+      "start_time": "2026-11-27T01:20Z",
       "week": 7,
       "consensus_spread": 0.0,
-      "projected_spread": 12.08,
-      "spread_edge": -12.08,
+      "projected_spread": 1.85,
+      "spread_edge": -1.85,
       "consensus_total": 44.0,
-      "projected_total": 51.5,
-      "total_edge": 7.5,
-      "home_win_prob": 25.1,
-      "away_win_prob": 74.8,
-      "primary_signal": "ELITE VALUE",
+      "projected_total": 47.89,
+      "total_edge": 3.89,
+      "home_win_prob": 45.9,
+      "away_win_prob": 54.0,
+      "primary_signal": "PLAYABLE",
       "recommended_side": "Kansas City Chiefs",
       "best_bet": {
-        "selection": "Kansas City Chiefs PK",
-        "market_type": "spread",
-        "ev_percent": 42.97,
-        "quarter_kelly": 5.0,
+        "selection": "Over 44.0",
+        "market_type": "total",
+        "ev_percent": 8.26,
+        "quarter_kelly": 2.27,
         "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -12.1 vs market -0.0 (+12.1 pt edge). P(Cover)=74.8%, EV=+43.0%. Crosses Key Number 3/7."
+        "rationale": "Model projects 47.9 total pts vs market 44.0. EV=+8.3%."
       },
       "all_signals": [
         {
-          "selection": "Atlanta Falcons PK",
+          "selection": "Buffalo Bills PK",
           "market": "spread",
-          "ev": -52.05,
-          "p_win": 25.1,
+          "ev": -12.28,
+          "p_win": 45.9,
           "signal": "No Play",
           "actionable": false
         },
         {
           "selection": "Kansas City Chiefs PK",
           "market": "spread",
-          "ev": 42.97,
-          "p_win": 74.8,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 22.79,
-          "p_win": 62.9,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -31.63,
-          "p_win": 34.4,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Kansas City Chiefs ML (-110)",
-          "market": "moneyline",
-          "ev": 40.36,
-          "p_win": 74.8,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0614,
-        "7": 0.0447,
-        "6": 0.044,
-        "10": 0.0421,
-        "14": 0.0389,
-        "4": 0.0412,
-        "1": 0.0338,
-        "17": 0.0349,
-        "2": 0.0294,
-        "8": 0.0292,
-        "11": 0.035,
-        "13": 0.0322,
-        "9": 0.0263,
-        "5": 0.0256,
-        "16": 0.023
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 17.91,
-        "away_epa_pts": 29.48,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ],
-        "away_injuries": [
-          "OL starter out (-0.50 pts)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873056",
-      "matchup": "Houston Texans @ Cleveland Browns",
-      "home_team": "Cleveland Browns",
-      "away_team": "Houston Texans",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": 15.91,
-      "spread_edge": -15.91,
-      "consensus_total": 44.0,
-      "projected_total": 37.44,
-      "total_edge": -6.56,
-      "home_win_prob": 14.6,
-      "away_win_prob": 85.3,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Houston Texans",
-      "best_bet": {
-        "selection": "Houston Texans PK",
-        "market_type": "spread",
-        "ev_percent": 62.97,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -15.9 vs market -0.0 (+15.9 pt edge). P(Cover)=85.3%, EV=+63.0%. Crosses Key Number 3/7."
-      },
-      "all_signals": [
-        {
-          "selection": "Cleveland Browns PK",
-          "market": "spread",
-          "ev": -72.04,
-          "p_win": 14.6,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Houston Texans PK",
-          "market": "spread",
-          "ev": 62.97,
-          "p_win": 85.3,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": -40.1,
-          "p_win": 29.8,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": 31.28,
-          "p_win": 67.2,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Houston Texans ML (-110)",
-          "market": "moneyline",
-          "ev": 60.38,
-          "p_win": 85.3,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.065,
-        "7": 0.047,
-        "6": 0.0397,
-        "10": 0.048,
-        "14": 0.0404,
-        "4": 0.0375,
-        "1": 0.0267,
-        "17": 0.0429,
-        "2": 0.0178,
-        "8": 0.0211,
-        "11": 0.0291,
-        "13": 0.0378,
-        "9": 0.0233,
-        "5": 0.0154,
-        "16": 0.0234
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 9.37,
-        "away_epa_pts": 24.46,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ],
-        "away_injuries": [
-          "2 defensive starters OUT (+0.7 pts allowed)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873060",
-      "matchup": "Minnesota Vikings @ Green Bay Packers",
-      "home_team": "Green Bay Packers",
-      "away_team": "Minnesota Vikings",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": 4.39,
-      "spread_edge": -4.39,
-      "consensus_total": 44.0,
-      "projected_total": 50.95,
-      "total_edge": 6.95,
-      "home_win_prob": 39.9,
-      "away_win_prob": 59.9,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Minnesota Vikings",
-      "best_bet": {
-        "selection": "Over 44.0",
-        "market_type": "total",
-        "ev_percent": 20.99,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 51.0 total pts vs market 44.0. EV=+21.0%."
-      },
-      "all_signals": [
-        {
-          "selection": "Green Bay Packers PK",
-          "market": "spread",
-          "ev": -23.63,
-          "p_win": 39.9,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Minnesota Vikings PK",
-          "market": "spread",
-          "ev": 14.55,
-          "p_win": 59.9,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 20.99,
-          "p_win": 61.8,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -29.8,
-          "p_win": 35.1,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Minnesota Vikings ML (-110)",
-          "market": "moneyline",
-          "ev": 11.54,
-          "p_win": 59.9,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0734,
-        "7": 0.0531,
-        "6": 0.0514,
-        "10": 0.0484,
-        "14": 0.0405,
-        "4": 0.0519,
-        "1": 0.0429,
-        "17": 0.0355,
-        "2": 0.0316,
-        "8": 0.0331,
-        "11": 0.0394,
-        "13": 0.0355,
-        "9": 0.0298,
-        "5": 0.0298,
-        "16": 0.0232
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 21.35,
-        "away_epa_pts": 25.49,
-        "hca_pts": 2.8,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65,
-          "dome_outdoors_cold_penalty": 1.15
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "OL Kevin Zeitler (G) OUT",
-          "OL Sean Rhyan (G) OUT",
-          "Moderate OL cluster injury: 2 linemen missing (-1.25 pts)",
-          "2 defensive starters OUT (+0.7 pts allowed)"
-        ],
-        "away_injuries": []
-      }
-    },
-    {
-      "game_id": "401873057",
-      "matchup": "Jacksonville Jaguars @ Tennessee Titans",
-      "home_team": "Tennessee Titans",
-      "away_team": "Jacksonville Jaguars",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": -5.26,
-      "spread_edge": 5.26,
-      "consensus_total": 44.0,
-      "projected_total": 47.03,
-      "total_edge": 3.03,
-      "home_win_prob": 62.1,
-      "away_win_prob": 37.8,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Tennessee Titans",
-      "best_bet": {
-        "selection": "Tennessee Titans PK",
-        "market_type": "spread",
-        "ev_percent": 18.67,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -5.3 vs market +0.0 (+5.3 pt edge). P(Cover)=62.1%, EV=+18.7%. Crosses Key Number 3/7."
-      },
-      "all_signals": [
-        {
-          "selection": "Tennessee Titans PK",
-          "market": "spread",
-          "ev": 18.67,
-          "p_win": 62.1,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Jacksonville Jaguars PK",
-          "market": "spread",
-          "ev": -27.74,
-          "p_win": 37.8,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 4.87,
-          "p_win": 53.3,
-          "signal": "STRONG VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -13.68,
-          "p_win": 43.6,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Tennessee Titans ML (-110)",
-          "market": "moneyline",
-          "ev": 15.43,
-          "p_win": 62.1,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0796,
-        "7": 0.0579,
-        "6": 0.0534,
-        "10": 0.0498,
-        "14": 0.0437,
-        "4": 0.0514,
-        "1": 0.0402,
-        "17": 0.0363,
-        "2": 0.0297,
-        "8": 0.0337,
-        "11": 0.0396,
-        "13": 0.0358,
-        "9": 0.0308,
-        "5": 0.0277,
-        "16": 0.0235
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 23.97,
-        "away_epa_pts": 19.03,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "OL Peter Skoronski (G) OUT",
-          "OL starter out (-0.50 pts)"
-        ],
-        "away_injuries": [
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873059",
-      "matchup": "Miami Dolphins @ Indianapolis Colts",
-      "home_team": "Indianapolis Colts",
-      "away_team": "Miami Dolphins",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": -0.18,
-      "spread_edge": 0.18,
-      "consensus_total": 44.0,
-      "projected_total": 53.78,
-      "total_edge": 9.78,
-      "home_win_prob": 50.5,
-      "away_win_prob": 49.4,
-      "primary_signal": "No Play",
-      "recommended_side": null,
-      "best_bet": {
-        "selection": "Over 44.0",
-        "market_type": "total",
-        "ev_percent": 30.8,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 53.8 total pts vs market 44.0. EV=+30.8%."
-      },
-      "all_signals": [
-        {
-          "selection": "Indianapolis Colts PK",
-          "market": "spread",
-          "ev": -3.55,
-          "p_win": 50.5,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Miami Dolphins PK",
-          "market": "spread",
-          "ev": -5.53,
-          "p_win": 49.4,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 30.8,
-          "p_win": 67.0,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -39.63,
-          "p_win": 30.1,
-          "signal": "No Play",
-          "actionable": false
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0709,
-        "7": 0.0537,
-        "6": 0.0488,
-        "10": 0.0496,
-        "14": 0.0404,
-        "4": 0.0513,
-        "1": 0.0422,
-        "17": 0.0345,
-        "2": 0.0323,
-        "8": 0.0345,
-        "11": 0.0401,
-        "13": 0.0356,
-        "9": 0.0301,
-        "5": 0.0315,
-        "16": 0.0256
-      },
-      "edge_crosses_primary_key": false,
-      "components": {
-        "home_epa_pts": 24.7,
-        "away_epa_pts": 24.64,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "OL Jalen Travis (OT) OUT",
-          "OL starter out (-0.50 pts)",
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ],
-        "away_injuries": [
-          "OL starter out (-0.50 pts)",
-          "2 defensive starters OUT (+0.7 pts allowed)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873055",
-      "matchup": "Carolina Panthers @ New Orleans Saints",
-      "home_team": "New Orleans Saints",
-      "away_team": "Carolina Panthers",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": -15.93,
-      "spread_edge": 15.93,
-      "consensus_total": 44.0,
-      "projected_total": 52.93,
-      "total_edge": 8.93,
-      "home_win_prob": 81.5,
-      "away_win_prob": 18.4,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "New Orleans Saints",
-      "best_bet": {
-        "selection": "New Orleans Saints PK",
-        "market_type": "spread",
-        "ev_percent": 55.65,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -15.9 vs market +0.0 (+15.9 pt edge). P(Cover)=81.5%, EV=+55.7%. Crosses Key Number 3/7."
-      },
-      "all_signals": [
-        {
-          "selection": "New Orleans Saints PK",
-          "market": "spread",
-          "ev": 55.65,
-          "p_win": 81.5,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Carolina Panthers PK",
-          "market": "spread",
-          "ev": -64.74,
-          "p_win": 18.4,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 27.58,
-          "p_win": 65.3,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -36.41,
-          "p_win": 31.8,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "New Orleans Saints ML (-110)",
-          "market": "moneyline",
-          "ev": 53.71,
-          "p_win": 81.5,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0518,
-        "7": 0.0402,
-        "6": 0.0361,
-        "10": 0.0391,
-        "14": 0.0342,
-        "4": 0.0354,
-        "1": 0.0263,
-        "17": 0.0352,
-        "2": 0.0225,
-        "8": 0.0248,
-        "11": 0.0272,
-        "13": 0.032,
-        "9": 0.0265,
-        "5": 0.021,
-        "16": 0.0237
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 32.02,
-        "away_epa_pts": 16.84,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "OL Erik McCoy (C) OUT",
-          "OL Taliese Fuaga (OT) OUT",
-          "OL Asim Richards (OT) OUT",
-          "Severe OL cluster injury: 3 linemen missing (-2.25 pts)",
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ],
-        "away_injuries": [
-          "OL Brady Christensen (G) OUT",
-          "OL starter out (-0.50 pts)",
-          "1 defensive starters OUT (+0.3 pts allowed)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873054",
-      "matchup": "Buffalo Bills @ New York Jets",
-      "home_team": "New York Jets",
-      "away_team": "Buffalo Bills",
-      "start_time": "2026-11-15T18:00Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": 3.37,
-      "spread_edge": -3.37,
-      "consensus_total": 44.0,
-      "projected_total": 53.2,
-      "total_edge": 9.2,
-      "home_win_prob": 42.7,
-      "away_win_prob": 57.1,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Buffalo Bills",
-      "best_bet": {
-        "selection": "Over 44.0",
-        "market_type": "total",
-        "ev_percent": 28.95,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 53.2 total pts vs market 44.0. EV=+28.9%."
-      },
-      "all_signals": [
-        {
-          "selection": "New York Jets PK",
-          "market": "spread",
-          "ev": -18.24,
-          "p_win": 42.7,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Buffalo Bills PK",
-          "market": "spread",
-          "ev": 9.17,
-          "p_win": 57.1,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 28.95,
-          "p_win": 66.0,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -37.78,
-          "p_win": 31.1,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Buffalo Bills ML (-110)",
-          "market": "moneyline",
-          "ev": 6.1,
-          "p_win": 57.1,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0724,
-        "7": 0.0542,
-        "6": 0.0538,
-        "10": 0.0473,
-        "14": 0.0404,
-        "4": 0.049,
-        "1": 0.0398,
-        "17": 0.0339,
-        "2": 0.0318,
-        "8": 0.034,
-        "11": 0.0392,
-        "13": 0.0351,
-        "9": 0.0322,
-        "5": 0.0304,
-        "16": 0.0248
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 22.85,
-        "away_epa_pts": 26.03,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [],
-        "away_injuries": []
-      }
-    },
-    {
-      "game_id": "401873062",
-      "matchup": "Seattle Seahawks @ Las Vegas Raiders",
-      "home_team": "Las Vegas Raiders",
-      "away_team": "Seattle Seahawks",
-      "start_time": "2026-11-15T21:05Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": 7.32,
-      "spread_edge": -7.32,
-      "consensus_total": 44.0,
-      "projected_total": 46.81,
-      "total_edge": 2.81,
-      "home_win_prob": 33.2,
-      "away_win_prob": 66.6,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Seattle Seahawks",
-      "best_bet": {
-        "selection": "Seattle Seahawks PK",
-        "market_type": "spread",
-        "ev_percent": 27.3,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects -7.3 vs market -0.0 (+7.3 pt edge). P(Cover)=66.6%, EV=+27.3%. Crosses Key Number 3/7."
-      },
-      "all_signals": [
-        {
-          "selection": "Las Vegas Raiders PK",
-          "market": "spread",
-          "ev": -36.37,
-          "p_win": 33.2,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Seattle Seahawks PK",
-          "market": "spread",
-          "ev": 27.3,
-          "p_win": 66.6,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 3.37,
-          "p_win": 52.5,
+          "ev": 3.2,
+          "p_win": 54.0,
           "signal": "PLAYABLE",
           "actionable": true
         },
         {
-          "selection": "Under 44.0",
+          "selection": "Over 44.0",
           "market": "total",
-          "ev": -12.17,
-          "p_win": 44.3,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Seattle Seahawks ML (-110)",
-          "market": "moneyline",
-          "ev": 23.96,
-          "p_win": 66.6,
+          "ev": 8.26,
+          "p_win": 55.0,
           "signal": "ELITE VALUE",
           "actionable": true
+        },
+        {
+          "selection": "Under 44.0",
+          "market": "total",
+          "ev": -17.06,
+          "p_win": 41.8,
+          "signal": "No Play",
+          "actionable": false
         }
       ],
       "key_number_shares": {
-        "3": 0.0789,
-        "7": 0.0544,
-        "6": 0.049,
-        "10": 0.0508,
-        "14": 0.041,
-        "4": 0.0498,
-        "1": 0.0406,
-        "17": 0.0378,
-        "2": 0.0306,
-        "8": 0.0327,
-        "11": 0.0381,
-        "13": 0.0343,
-        "9": 0.0283,
-        "5": 0.0278,
-        "16": 0.0236
+        "3": 0.0802,
+        "7": 0.0589,
+        "6": 0.0523,
+        "10": 0.0528,
+        "14": 0.042,
+        "4": 0.0558,
+        "1": 0.0419,
+        "17": 0.0362,
+        "2": 0.0334,
+        "8": 0.0323,
+        "11": 0.0426,
+        "13": 0.037,
+        "9": 0.0291,
+        "5": 0.0315,
+        "16": 0.0226
       },
-      "edge_crosses_primary_key": true,
+      "edge_crosses_primary_key": false,
       "components": {
-        "home_epa_pts": 17.91,
-        "away_epa_pts": 24.84,
+        "home_epa_pts": 21.01,
+        "away_epa_pts": 22.86,
         "hca_pts": 1.65,
         "situational_hca_breakdown": {
           "base_hca": 1.65
         },
-        "weather_points_deduction": 0.0,
+        "weather_points_deduction": 2.22,
         "home_injuries": [],
         "away_injuries": [
-          "OL Quenton Nelson (G) OUT",
-          "OL Charles Cross (OT) OUT",
-          "Moderate OL cluster injury: 2 linemen missing (-1.25 pts)",
+          "OL Jaylon Moore (OT) OUT",
+          "OL starter out (-0.50 pts)",
           "1 defensive starters OUT (+0.3 pts allowed)"
         ]
       }
     },
     {
-      "game_id": "401873061",
-      "matchup": "Los Angeles Rams @ Arizona Cardinals",
-      "home_team": "Arizona Cardinals",
-      "away_team": "Los Angeles Rams",
-      "start_time": "2026-11-15T21:05Z",
+      "game_id": "401873079",
+      "matchup": "Green Bay Packers @ Los Angeles Rams",
+      "home_team": "Los Angeles Rams",
+      "away_team": "Green Bay Packers",
+      "start_time": "2026-11-26T01:00Z",
       "week": 7,
       "consensus_spread": 0.0,
-      "projected_spread": -4.15,
-      "spread_edge": 4.15,
+      "projected_spread": 6.89,
+      "spread_edge": -6.89,
       "consensus_total": 44.0,
-      "projected_total": 60.9,
-      "total_edge": 16.9,
-      "home_win_prob": 58.6,
-      "away_win_prob": 41.3,
+      "projected_total": 60.95,
+      "total_edge": 16.95,
+      "home_win_prob": 36.5,
+      "away_win_prob": 63.4,
       "primary_signal": "ELITE VALUE",
-      "recommended_side": "Arizona Cardinals",
+      "recommended_side": "Green Bay Packers",
       "best_bet": {
         "selection": "Over 44.0",
         "market_type": "total",
-        "ev_percent": 53.12,
+        "ev_percent": 53.68,
         "quarter_kelly": 5.0,
         "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 60.9 total pts vs market 44.0. EV=+53.1%."
+        "rationale": "Model projects 61.0 total pts vs market 44.0. EV=+53.7%."
       },
       "all_signals": [
         {
-          "selection": "Arizona Cardinals PK",
-          "market": "spread",
-          "ev": 11.94,
-          "p_win": 58.6,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
           "selection": "Los Angeles Rams PK",
           "market": "spread",
-          "ev": -21.01,
-          "p_win": 41.3,
+          "ev": -30.29,
+          "p_win": 36.5,
           "signal": "No Play",
           "actionable": false
         },
         {
+          "selection": "Green Bay Packers PK",
+          "market": "spread",
+          "ev": 21.2,
+          "p_win": 63.4,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        },
+        {
           "selection": "Over 44.0",
           "market": "total",
-          "ev": 53.12,
-          "p_win": 79.2,
+          "ev": 53.68,
+          "p_win": 79.5,
           "signal": "ELITE VALUE",
           "actionable": true
         },
         {
           "selection": "Under 44.0",
           "market": "total",
-          "ev": -62.03,
-          "p_win": 18.9,
+          "ev": -62.6,
+          "p_win": 18.6,
           "signal": "No Play",
           "actionable": false
         },
         {
-          "selection": "Arizona Cardinals ML (-110)",
+          "selection": "Green Bay Packers ML (-110)",
           "market": "moneyline",
-          "ev": 9.46,
-          "p_win": 58.6,
+          "ev": 18.7,
+          "p_win": 63.4,
           "signal": "ELITE VALUE",
           "actionable": true
         }
       ],
       "key_number_shares": {
-        "3": 0.0624,
-        "7": 0.0472,
-        "6": 0.0456,
-        "10": 0.0456,
-        "14": 0.0376,
-        "4": 0.0458,
-        "1": 0.0385,
-        "17": 0.035,
-        "2": 0.0325,
-        "8": 0.0355,
-        "11": 0.0352,
-        "13": 0.032,
-        "9": 0.03,
-        "5": 0.0312,
-        "16": 0.0269
+        "3": 0.0616,
+        "7": 0.0476,
+        "6": 0.0444,
+        "10": 0.0408,
+        "14": 0.0377,
+        "4": 0.0413,
+        "1": 0.0399,
+        "17": 0.0314,
+        "2": 0.0321,
+        "8": 0.0331,
+        "11": 0.0357,
+        "13": 0.0314,
+        "9": 0.0286,
+        "5": 0.0309,
+        "16": 0.0257
       },
       "edge_crosses_primary_key": true,
       "components": {
-        "home_epa_pts": 30.17,
-        "away_epa_pts": 26.2,
-        "hca_pts": 1.65,
+        "home_epa_pts": 24.9,
+        "away_epa_pts": 31.45,
+        "hca_pts": 3.65,
         "situational_hca_breakdown": {
-          "base_hca": 1.65
+          "base_hca": 1.65,
+          "short_rest_road_penalty": 1.25,
+          "travel_timezone_penalty": 0.75
         },
         "weather_points_deduction": 0.0,
         "home_injuries": [
-          "OL starter out (-0.50 pts)",
+          "OL Coleman Shelton (C) OUT",
+          "OL Steve Avila (G) OUT",
+          "Moderate OL cluster injury: 2 linemen missing (-1.25 pts)",
           "3 defensive starters OUT (+1.0 pts allowed)"
         ],
         "away_injuries": [
-          "OL Steve Avila (G) OUT",
-          "OL Dylan McMahon (C) OUT",
-          "OL Coleman Shelton (C) OUT",
-          "Severe OL cluster injury: 3 linemen missing (-2.25 pts)"
+          "OL Donovan Jennings (G) OUT",
+          "OL Jager Burton (C) OUT",
+          "OL Mekhi Becton (G) OUT",
+          "Severe OL cluster injury: 3 linemen missing (-2.25 pts)",
+          "1 defensive starters OUT (+0.3 pts allowed)"
         ]
       }
     },
     {
-      "game_id": "401873063",
-      "matchup": "San Francisco 49ers @ Dallas Cowboys",
-      "home_team": "Dallas Cowboys",
-      "away_team": "San Francisco 49ers",
-      "start_time": "2026-11-15T21:25Z",
+      "game_id": "401873083",
+      "matchup": "Denver Broncos @ Pittsburgh Steelers",
+      "home_team": "Pittsburgh Steelers",
+      "away_team": "Denver Broncos",
+      "start_time": "2026-11-27T20:00Z",
       "week": 7,
       "consensus_spread": 0.0,
-      "projected_spread": 11.52,
-      "spread_edge": -11.52,
+      "projected_spread": -6.41,
+      "spread_edge": 6.41,
       "consensus_total": 44.0,
-      "projected_total": 62.0,
-      "total_edge": 18.0,
-      "home_win_prob": 27.9,
-      "away_win_prob": 72.0,
+      "projected_total": 34.34,
+      "total_edge": -9.66,
+      "home_win_prob": 66.9,
+      "away_win_prob": 32.9,
       "primary_signal": "ELITE VALUE",
-      "recommended_side": "San Francisco 49ers",
+      "recommended_side": "Pittsburgh Steelers",
       "best_bet": {
-        "selection": "Over 44.0",
+        "selection": "Under 44.0",
         "market_type": "total",
-        "ev_percent": 56.71,
+        "ev_percent": 44.97,
         "quarter_kelly": 5.0,
         "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 62.0 total pts vs market 44.0. EV=+56.7%."
+        "rationale": "Model projects 34.3 total pts vs market 44.0. EV=+45.0%."
       },
       "all_signals": [
         {
-          "selection": "Dallas Cowboys PK",
+          "selection": "Pittsburgh Steelers PK",
           "market": "spread",
-          "ev": -46.66,
-          "p_win": 27.9,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "San Francisco 49ers PK",
-          "market": "spread",
-          "ev": 37.58,
-          "p_win": 72.0,
+          "ev": 27.99,
+          "p_win": 66.9,
           "signal": "ELITE VALUE",
           "actionable": true
+        },
+        {
+          "selection": "Denver Broncos PK",
+          "market": "spread",
+          "ev": -37.07,
+          "p_win": 32.9,
+          "signal": "No Play",
+          "actionable": false
         },
         {
           "selection": "Over 44.0",
           "market": "total",
-          "ev": 56.71,
-          "p_win": 81.1,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -65.64,
-          "p_win": 17.1,
+          "ev": -53.82,
+          "p_win": 22.8,
           "signal": "No Play",
           "actionable": false
         },
         {
-          "selection": "San Francisco 49ers ML (-110)",
+          "selection": "Under 44.0",
+          "market": "total",
+          "ev": 44.97,
+          "p_win": 74.6,
+          "signal": "ELITE VALUE",
+          "actionable": true
+        },
+        {
+          "selection": "Pittsburgh Steelers ML (-110)",
           "market": "moneyline",
-          "ev": 35.47,
-          "p_win": 72.0,
+          "ev": 23.63,
+          "p_win": 66.9,
           "signal": "ELITE VALUE",
           "actionable": true
         }
       ],
       "key_number_shares": {
-        "3": 0.0526,
-        "7": 0.0402,
-        "6": 0.0422,
-        "10": 0.0372,
-        "14": 0.0347,
-        "4": 0.0391,
-        "1": 0.0318,
-        "17": 0.0329,
-        "2": 0.0277,
-        "8": 0.0285,
-        "11": 0.0331,
-        "13": 0.0324,
+        "3": 0.0988,
+        "7": 0.0714,
+        "6": 0.0625,
+        "10": 0.0632,
+        "14": 0.0498,
+        "4": 0.0618,
+        "1": 0.0413,
+        "17": 0.0401,
+        "2": 0.0274,
+        "8": 0.0314,
+        "11": 0.0426,
+        "13": 0.0384,
         "9": 0.0268,
-        "5": 0.0278,
-        "16": 0.0245
+        "5": 0.0247,
+        "16": 0.0222
       },
       "edge_crosses_primary_key": true,
       "components": {
-        "home_epa_pts": 23.32,
-        "away_epa_pts": 34.19,
+        "home_epa_pts": 18.54,
+        "away_epa_pts": 12.43,
         "hca_pts": 2.4,
         "situational_hca_breakdown": {
           "base_hca": 1.65,
@@ -1120,220 +513,12 @@
         },
         "weather_points_deduction": 0.0,
         "home_injuries": [
-          "OL Tyler Booker (G) OUT",
+          "OL Gennings Dunker (G) OUT",
           "OL starter out (-0.50 pts)",
           "1 defensive starters OUT (+0.3 pts allowed)"
         ],
         "away_injuries": [
           "3 defensive starters OUT (+1.0 pts allowed)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873064",
-      "matchup": "Pittsburgh Steelers @ Cincinnati Bengals",
-      "home_team": "Cincinnati Bengals",
-      "away_team": "Pittsburgh Steelers",
-      "start_time": "2026-11-16T01:20Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": 3.97,
-      "spread_edge": -3.97,
-      "consensus_total": 44.0,
-      "projected_total": 50.93,
-      "total_edge": 6.93,
-      "home_win_prob": 41.2,
-      "away_win_prob": 58.6,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Pittsburgh Steelers",
-      "best_bet": {
-        "selection": "Over 44.0",
-        "market_type": "total",
-        "ev_percent": 20.25,
-        "quarter_kelly": 5.0,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 50.9 total pts vs market 44.0. EV=+20.3%."
-      },
-      "all_signals": [
-        {
-          "selection": "Cincinnati Bengals PK",
-          "market": "spread",
-          "ev": -21.11,
-          "p_win": 41.2,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Pittsburgh Steelers PK",
-          "market": "spread",
-          "ev": 12.03,
-          "p_win": 58.6,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": 20.25,
-          "p_win": 61.5,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": -29.08,
-          "p_win": 35.6,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Pittsburgh Steelers ML (-110)",
-          "market": "moneyline",
-          "ev": 9.05,
-          "p_win": 58.6,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0758,
-        "7": 0.0529,
-        "6": 0.0525,
-        "10": 0.047,
-        "14": 0.0436,
-        "4": 0.0498,
-        "1": 0.0422,
-        "17": 0.0356,
-        "2": 0.0324,
-        "8": 0.0322,
-        "11": 0.0406,
-        "13": 0.0369,
-        "9": 0.0294,
-        "5": 0.0297,
-        "16": 0.0242
-      },
-      "edge_crosses_primary_key": true,
-      "components": {
-        "home_epa_pts": 21.43,
-        "away_epa_pts": 25.36,
-        "hca_pts": 1.65,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "OL Brian Parker II (OT) OUT",
-          "Moderate OL cluster injury: 2 linemen missing (-1.25 pts)",
-          "2 defensive starters OUT (+0.7 pts allowed)"
-        ],
-        "away_injuries": [
-          "OL Mason McCormick (G) OUT",
-          "OL starter out (-0.50 pts)"
-        ]
-      }
-    },
-    {
-      "game_id": "401873065",
-      "matchup": "Los Angeles Chargers @ Baltimore Ravens",
-      "home_team": "Baltimore Ravens",
-      "away_team": "Los Angeles Chargers",
-      "start_time": "2026-11-17T01:15Z",
-      "week": 7,
-      "consensus_spread": 0.0,
-      "projected_spread": -2.77,
-      "spread_edge": 2.77,
-      "consensus_total": 44.0,
-      "projected_total": 42.3,
-      "total_edge": -1.7,
-      "home_win_prob": 56.6,
-      "away_win_prob": 43.1,
-      "primary_signal": "ELITE VALUE",
-      "recommended_side": "Baltimore Ravens",
-      "best_bet": {
-        "selection": "Under 44.0",
-        "market_type": "total",
-        "ev_percent": 8.63,
-        "quarter_kelly": 2.37,
-        "signal_tier": "ELITE VALUE",
-        "rationale": "Model projects 42.3 total pts vs market 44.0. EV=+8.6%."
-      },
-      "all_signals": [
-        {
-          "selection": "Baltimore Ravens PK",
-          "market": "spread",
-          "ev": 8.33,
-          "p_win": 56.6,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Los Angeles Chargers PK",
-          "market": "spread",
-          "ev": -17.4,
-          "p_win": 43.1,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Over 44.0",
-          "market": "total",
-          "ev": -17.42,
-          "p_win": 41.5,
-          "signal": "No Play",
-          "actionable": false
-        },
-        {
-          "selection": "Under 44.0",
-          "market": "total",
-          "ev": 8.63,
-          "p_win": 55.2,
-          "signal": "ELITE VALUE",
-          "actionable": true
-        },
-        {
-          "selection": "Baltimore Ravens ML (-110)",
-          "market": "moneyline",
-          "ev": 4.65,
-          "p_win": 56.6,
-          "signal": "STRONG VALUE",
-          "actionable": true
-        }
-      ],
-      "key_number_shares": {
-        "3": 0.0882,
-        "7": 0.0644,
-        "6": 0.0559,
-        "10": 0.0554,
-        "14": 0.0459,
-        "4": 0.0563,
-        "1": 0.0469,
-        "17": 0.0386,
-        "2": 0.0308,
-        "8": 0.0315,
-        "11": 0.0423,
-        "13": 0.0382,
-        "9": 0.0298,
-        "5": 0.0273,
-        "16": 0.0236
-      },
-      "edge_crosses_primary_key": false,
-      "components": {
-        "home_epa_pts": 20.63,
-        "away_epa_pts": 17.95,
-        "hca_pts": 2.75,
-        "situational_hca_breakdown": {
-          "base_hca": 1.65,
-          "travel_timezone_penalty": 1.1
-        },
-        "weather_points_deduction": 0.0,
-        "home_injuries": [
-          "Starting QB Lamar Jackson is OUT (-7.2 pts)"
-        ],
-        "away_injuries": [
-          "OL Trey Pipkins III (OT) OUT",
-          "OL Branson Taylor (G) OUT",
-          "Moderate OL cluster injury: 2 linemen missing (-1.25 pts)"
         ]
       }
     }

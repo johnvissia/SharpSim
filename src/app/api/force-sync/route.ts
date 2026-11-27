@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resilientSetDoc } from '@/lib/firestore-rest';
+import { resilientSetDoc, batchSetRestDocs } from '@/lib/firestore-rest';
 import { sportKeyMapping } from '@/lib/sports';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        const API_KEY = process.env.NEXT_PUBLIC_ODDS_API_KEY;
+        const API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY;
         if (!API_KEY) throw new Error("Missing odds API key");
 
         console.log("=== API ROUTE FORCE SYNC ===");
@@ -38,6 +38,7 @@ export async function GET(request: NextRequest) {
                 const data = await res.json();
                 if (!data || data.length === 0) continue;
 
+                const batch: Array<{ id: string; data: Record<string, any> }> = [];
                 for (const game of data) {
                     const gameStart = new Date(game.commence_time).getTime();
                     const now = new Date().getTime();
@@ -56,10 +57,14 @@ export async function GET(request: NextRequest) {
                         awayTeam: game.away_team,
                         bookmakerOdds: game.bookmakers?.map((b: any) => JSON.stringify(b)) || [],
                     };
-                    await resilientSetDoc('daily_games', game.id, gameData);
+                    batch.push({ id: game.id, data: gameData });
                     totalGames++;
                 }
-                console.log(`Saved ${data.length} games for ${sport}`);
+
+                if (batch.length > 0) {
+                    await batchSetRestDocs('daily_games', batch);
+                }
+                console.log(`Saved ${batch.length} games for ${sport}`);
             } catch (sportErr: any) {
                 console.error(`Error syncing odds for ${sport}:`, sportErr.message);
             }

@@ -12,6 +12,17 @@ function getMarketDisplayName(marketKey: string, sport: string): string {
         return marketKey;
     }
     
+    if (sport === 'NFL') {
+        const nflMapping: Record<string, string> = {
+            'player_pass_yds': 'Passing Yards',
+            'player_rush_yds': 'Rushing Yards',
+            'player_reception_yds': 'Receiving Yards',
+            'player_pass_tds': 'Passing TDs',
+            'player_anytime_td': 'Anytime TD',
+        };
+        return nflMapping[marketKey] || marketKey;
+    }
+    
     // MLB Mapping
     const mapping: Record<string, string> = {
         'pitcher_strikeouts': 'Strikeouts',
@@ -55,7 +66,7 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        if (sport !== 'NBA' && sport !== 'MLB') {
+        if (sport !== 'NBA' && sport !== 'MLB' && sport !== 'NFL') {
             return NextResponse.json({ error: `Unsupported sport: ${sport}` }, { status: 400 });
         }
 
@@ -90,8 +101,12 @@ export async function POST(request: NextRequest) {
         }
 
         // 2. Fetch active events for the sport
-        const sportKey = sport === 'NBA' ? 'basketball_nba' : 'baseball_mlb';
-        const markets = sport === 'NBA' ? 'player_points' : 'pitcher_strikeouts,batter_hits,batter_home_runs,batter_rbis,batter_runs_scored,batter_total_bases,pitcher_walks,batter_stolen_bases,pitcher_earned_runs,pitcher_hits_allowed';
+        const sportKey = sport === 'NBA' ? 'basketball_nba' : sport === 'NFL' ? 'americanfootball_nfl' : 'baseball_mlb';
+        const markets = sport === 'NBA' 
+            ? 'player_points,player_rebounds,player_assists,player_threes'
+            : sport === 'NFL'
+                ? 'player_pass_yds,player_rush_yds,player_reception_yds,player_pass_tds,player_anytime_td'
+                : 'pitcher_strikeouts,batter_hits,batter_home_runs,batter_rbis,batter_runs_scored,batter_total_bases,pitcher_walks,batter_stolen_bases,pitcher_earned_runs,pitcher_hits_allowed';
 
         const eventsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events?apiKey=${API_KEY}`);
         if (!eventsRes.ok) throw new Error(`Odds API Events error: ${eventsRes.status}`);

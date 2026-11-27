@@ -23,32 +23,48 @@ export async function GET(request: NextRequest) {
         // Get unique player names from active props
         const playerNames = [...new Set(activeProps.map(p => p.playerName))];
         
-        // Fetch stats only for these players using 'in' queries (max 30 per query)
+        // Fetch stats using Admin SDK with fallback to resilientGetCollection
         const statsByPlayer = new Map();
-        const statsPromises = [];
-        
-        for (let i = 0; i < playerNames.length; i += 30) {
-            const chunk = playerNames.slice(i, i + 30);
-            if (chunk.length > 0) {
-                statsPromises.push(
-                    db.collection('completed_player_stats')
-                      .where('playerName', 'in', chunk)
-                      .get()
-                );
+        try {
+            const statsPromises = [];
+            for (let i = 0; i < playerNames.length; i += 30) {
+                const chunk = playerNames.slice(i, i + 30);
+                if (chunk.length > 0) {
+                    statsPromises.push(
+                        db.collection('completed_player_stats')
+                          .where('playerName', 'in', chunk)
+                          .get()
+                    );
+                }
+            }
+            const statsSnapshots = await Promise.all(statsPromises);
+            statsSnapshots.forEach(snapshot => {
+                snapshot.docs.forEach(doc => {
+                    const data = doc.data();
+                    const name = data.playerName;
+                    if (!statsByPlayer.has(name)) {
+                        statsByPlayer.set(name, []);
+                    }
+                    statsByPlayer.get(name).push(data);
+                });
+            });
+        } catch (dbErr: any) {
+            console.warn('[PREDICT PROPS API] Admin SDK query failed, falling back to resilientGetCollection:', dbErr?.message);
+            try {
+                const allStats = await resilientGetCollection<any>('completed_player_stats', 300);
+                for (const stat of allStats) {
+                    const name = stat.playerName;
+                    if (name) {
+                        if (!statsByPlayer.has(name)) {
+                            statsByPlayer.set(name, []);
+                        }
+                        statsByPlayer.get(name).push(stat);
+                    }
+                }
+            } catch (fallbackErr: any) {
+                console.warn('[PREDICT PROPS API] Fallback to resilientGetCollection also failed:', fallbackErr?.message);
             }
         }
-        
-        const statsSnapshots = await Promise.all(statsPromises);
-        statsSnapshots.forEach(snapshot => {
-            snapshot.docs.forEach(doc => {
-                const data = doc.data();
-                const name = data.playerName;
-                if (!statsByPlayer.has(name)) {
-                    statsByPlayer.set(name, []);
-                }
-                statsByPlayer.get(name).push(data);
-            });
-        });
 
         for (const prop of activeProps) {
             let games = statsByPlayer.get(prop.playerName) || [];
