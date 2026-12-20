@@ -3,6 +3,7 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useAppMode } from '@/context/AppModeContext';
+import { useOddsFormat } from '@/context/OddsFormatContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +21,7 @@ import { cn } from '@/lib/utils';
 export function BetSlip() {
   const { picks, removePick, clearPicks, updatePickOdds } = useBetSlip();
   const { isRealMoneyMode } = useAppMode();
+  const { formatOdds } = useOddsFormat();
   const [stake, setStake] = useState('');
   const [sportsbook, setSportsbook] = useState('');
   const { toast } = useToast();
@@ -436,7 +438,7 @@ export function BetSlip() {
                       }}
                     />
                   ) : (
-                    <p className="font-bold">{pick.odds > 0 ? `+${pick.odds}` : pick.odds}</p>
+                    <p className="font-bold font-mono tabular-nums">{formatOdds(pick.odds)}</p>
                   )}
                   <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => removePick(pick.id)}>
                     <X className="h-4 w-4" />
@@ -453,7 +455,7 @@ export function BetSlip() {
           {picks.length > 1 && (
             <div className="flex justify-between items-center text-sm">
               <span className="text-muted-foreground">{picks.length}-Leg Parlay</span>
-              <span className="font-bold">{combinedOdds > 0 ? `+${combinedOdds}` : combinedOdds}</span>
+              <span className="font-bold font-mono tabular-nums">{formatOdds(combinedOdds)}</span>
             </div>
           )}
           <div className="space-y-2">

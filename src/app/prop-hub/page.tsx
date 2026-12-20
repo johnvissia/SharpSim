@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import type { PlayerProp } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
-import { User, Loader2, RefreshCw, AlertCircle, Search, Sparkles } from 'lucide-react';
+import { User, Loader2, RefreshCw, AlertCircle, Search, Sparkles, BarChart3, TrendingUp, TrendingDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useCollection, useMemoFirebase, useFirestore } from '@/firebase';
@@ -14,6 +14,9 @@ import { useBetSlip } from '@/context/BetSlipContext';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
+import { sortPropsByLikelihood } from '@/lib/prop-utils';
+
+type ActivePropSport = 'NBA' | 'NFL' | 'EPL';
 
 interface UIMarketProp {
     propId: string;
@@ -21,7 +24,7 @@ interface UIMarketProp {
     playerId: string;
     line: number;
     overOdds: number;
-    underOdds: number;
+    underOdds: number | null;
 }
 
 interface UIMarket {
@@ -34,23 +37,13 @@ interface UIGame {
     gameId: string;
     matchup: string;
     gameTime: string;
-    sport: 'NBA' | 'MLB';
+    sport: ActivePropSport;
     markets: UIMarket[];
 }
 
+const ACTIVE_PROP_SPORTS: ActivePropSport[] = ['NBA', 'NFL', 'EPL'];
+
 const MARKET_NAMES: Record<string, string> = {
-    // MLB
-    pitcher_strikeouts: 'Pitcher Strikeouts',
-    pitcher_record_a_win: 'Pitcher Record a Win',
-    batter_hits: 'Batter Hits',
-    batter_runs: 'Batter Runs',
-    batter_home_runs: 'Batter Home Runs',
-    batter_rbis: 'Batter RBIs',
-    batter_strikeouts: 'Batter Strikeouts',
-    batter_walks: 'Batter Walks',
-    batter_total_bases: 'Batter Total Bases',
-    batter_hits_runs_rbis: 'Batter Hits + Runs + RBIs',
-    
     // NBA
     player_points: 'Player Points',
     player_rebounds: 'Player Rebounds',
@@ -59,33 +52,62 @@ const MARKET_NAMES: Record<string, string> = {
     player_blocks: 'Player Blocks',
     player_steals: 'Player Steals',
     player_turnovers: 'Player Turnovers',
-    player_points_rebounds_assists: 'Player Points + Rebounds + Assists',
-    player_blocks_steals: 'Player Blocks + Steals'
+    player_points_rebounds_assists: 'Pts + Reb + Ast',
+    player_blocks_steals: 'Blocks + Steals',
+    // NFL
+    player_pass_yds: 'Passing Yards',
+    player_rush_yds: 'Rushing Yards',
+    player_reception_yds: 'Receiving Yards',
+    player_pass_tds: 'Passing TDs',
+    player_receptions: 'Receptions',
+    player_anytime_td: 'Anytime TD',
+    // EPL
+    player_goal_scorer_anytime: 'Anytime Goal Scorer',
+    player_shots_on_target: 'Shots on Target',
+    player_shots: 'Total Shots',
 };
+
+const GAMELOG_CACHE = new Map<string, any[]>();
+
+function getTrendStatValue(game: any, marketKey: string): number {
+    const m = (marketKey || '').toLowerCase().replace(/^player_/, '').replace(/[^a-z_]/g, '');
+    if (m in game && typeof game[m] === 'number') return game[m];
+    if (m.includes('pass') && m.includes('td')) return game.pass_tds ?? 0;
+    if (m.includes('pass') && m.includes('yd')) return game.pass_yds ?? 0;
+    if (m.includes('rush') && m.includes('yd')) return game.rush_yds ?? 0;
+    if (m.includes('reception') && m.includes('yd')) return game.reception_yds ?? 0;
+    if (m.includes('receptions')) return game.receptions ?? 0;
+    if (m.includes('anytime') && m.includes('td')) return game.anytime_td ?? 0;
+    if (m.includes('goal')) return game.goal_scorer_anytime ?? game.goals ?? 0;
+    if (m.includes('shots_on_target') || (m.includes('shot') && m.includes('target'))) return game.shots_on_target ?? 0;
+    if (m.includes('shot')) return game.shots ?? 0;
+    if (m.includes('point') && m.includes('rebound') && m.includes('assist')) return game.points_rebounds_assists ?? 0;
+    if (m.includes('point')) return game.points ?? 0;
+    if (m.includes('rebound')) return game.rebounds ?? 0;
+    if (m.includes('assist')) return game.assists ?? 0;
+    if (m.includes('three')) return game.threes ?? 0;
+    return 0;
+}
 
 const getMarketDisplayName = (marketKey: string) => {
     if (MARKET_NAMES[marketKey]) return MARKET_NAMES[marketKey];
     return marketKey
+        .replace(/^player_/, '')
         .split('_')
         .map(word => word.charAt(0).toUpperCase() + word.slice(1))
         .join(' ');
 };
 
 const getMarketIcon = (marketKey: string) => {
-    // MLB Specific
-    if (marketKey === 'pitcher_strikeouts') return '⚾ K';
-    if (marketKey === 'batter_strikeouts') return '⚾ K';
-    if (marketKey === 'batter_home_runs') return '🚀 ⚾';
-    if (marketKey === 'batter_total_bases') return '💎'; // Diamond basepath
-    
-    // Generic / Fallbacks
-    if (marketKey.includes('strikeout')) return '⚾ K';
-    if (marketKey.includes('home_run')) return '🚀 ⚾';
-    if (marketKey.includes('bases')) return '💎';
-    if (marketKey.includes('hit')) return '⚡ ⚾';
-    if (marketKey.includes('run') || marketKey.includes('rbi')) return '🏃';
-    
-    // NBA Specific
+    // NFL
+    if (marketKey.includes('pass_yds')) return '🏈';
+    if (marketKey.includes('rush_yds')) return '🏃';
+    if (marketKey.includes('reception')) return '🙌';
+    if (marketKey.includes('pass_td') || marketKey.includes('anytime_td')) return '🔥';
+    // EPL
+    if (marketKey.includes('goal')) return '⚽';
+    if (marketKey.includes('shot')) return '🥅';
+    // NBA
     if (marketKey.includes('point')) return '🏀';
     if (marketKey.includes('rebound')) return '🛡️';
     if (marketKey.includes('assist')) return '🤝';
@@ -93,7 +115,7 @@ const getMarketIcon = (marketKey: string) => {
     return '📈';
 };
 
-const SportBadge = ({ sport }: { sport: 'NBA' | 'MLB' }) => {
+const SportBadge = ({ sport }: { sport: ActivePropSport }) => {
     if (sport === 'NBA') {
         return (
             <Badge className="bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-black tracking-wider uppercase text-[10px] rounded-md px-2 py-0.5">
@@ -101,17 +123,166 @@ const SportBadge = ({ sport }: { sport: 'NBA' | 'MLB' }) => {
             </Badge>
         );
     }
+    if (sport === 'NFL') {
+        return (
+            <Badge className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-black tracking-wider uppercase text-[10px] rounded-md px-2 py-0.5">
+                🏈 NFL
+            </Badge>
+        );
+    }
     return (
-        <Badge className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-black tracking-wider uppercase text-[10px] rounded-md px-2 py-0.5">
-            ⚾ MLB
+        <Badge className="bg-sky-500/10 text-sky-400 border border-sky-500/20 font-black tracking-wider uppercase text-[10px] rounded-md px-2 py-0.5">
+            ⚽ EPL
         </Badge>
     );
 };
 
-const PlayerPropRow = ({ prop, game, marketName }: { prop: UIMarketProp, game: UIGame, marketName: string }) => {
+const InlinePlayerTrendChart = ({
+    playerName,
+    matchup,
+    sport,
+    marketKey,
+    line,
+}: {
+    playerName: string;
+    matchup: string;
+    sport: ActivePropSport;
+    marketKey: string;
+    line: number;
+}) => {
+    const cacheKey = `${sport}:${playerName.toLowerCase()}`;
+    const [games, setGames] = useState<any[]>(() => GAMELOG_CACHE.get(cacheKey) || []);
+    const [loading, setLoading] = useState<boolean>(() => !GAMELOG_CACHE.has(cacheKey));
+    const [gameCount, setGameCount] = useState<5 | 10>(5);
+
+    useEffect(() => {
+        if (GAMELOG_CACHE.has(cacheKey)) {
+            setGames(GAMELOG_CACHE.get(cacheKey)!);
+            setLoading(false);
+            return;
+        }
+        let isMounted = true;
+        setLoading(true);
+        const params = new URLSearchParams({ sport, playerName, matchup });
+        fetch(`/api/player-gamelog?${params.toString()}`)
+            .then(r => r.json())
+            .then(data => {
+                if (isMounted && data.success && Array.isArray(data.games)) {
+                    GAMELOG_CACHE.set(cacheKey, data.games);
+                    setGames(data.games);
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (isMounted) setLoading(false);
+            });
+        return () => { isMounted = false; };
+    }, [cacheKey, sport, playerName, matchup]);
+
+    if (loading) {
+        return (
+            <div className="mt-2 py-4 flex items-center justify-center gap-2 text-xs text-slate-400 bg-slate-900/50 rounded-lg border border-slate-800/80">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                <span>Loading recent game trend...</span>
+            </div>
+        );
+    }
+
+    if (games.length === 0) {
+        return (
+            <div className="mt-2 py-3 px-3 text-center text-[11px] text-slate-500 bg-slate-900/40 rounded-lg border border-slate-800/80">
+                No recent ESPN gamelog available for {playerName}.
+            </div>
+        );
+    }
+
+    const displayed = games.slice(-gameCount);
+    const values = displayed.map(g => getTrendStatValue(g, marketKey));
+    const maxVal = Math.max(...values, line, 1) * 1.3;
+    const lineBottomPct = Math.min(Math.max((line / maxVal) * 100, 10), 88);
+    const overCount = values.filter(v => v > line).length;
+    const hitPct = displayed.length > 0 ? Math.round((overCount / displayed.length) * 100) : 0;
+
+    return (
+        <div className="mt-2 p-3 bg-slate-950/90 rounded-lg border border-slate-800/90 space-y-2">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <BarChart3 className="w-3.5 h-3.5 text-indigo-400" />
+                    Last {displayed.length} Games • Line {line}
+                </span>
+                <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded border border-slate-800">
+                        <button
+                            type="button"
+                            onClick={() => setGameCount(5)}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${gameCount === 5 ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                        >
+                            5G
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setGameCount(10)}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${gameCount === 10 ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                        >
+                            10G
+                        </button>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
+                        hitPct >= 50
+                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                            : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                    }`}>
+                        {hitPct >= 50 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                        {overCount}/{displayed.length} Over ({hitPct}%)
+                    </span>
+                </div>
+            </div>
+            <div className="relative h-24 pt-4 pb-6 px-2 bg-slate-900/70 rounded border border-slate-800/70 flex items-end justify-around gap-1.5">
+                <div
+                    className="absolute left-2 right-2 border-t-2 border-dashed border-amber-400/90 z-10 pointer-events-none flex items-center justify-end"
+                    style={{ bottom: `${lineBottomPct}%` }}
+                >
+                    <span className="text-[9px] font-mono font-bold text-amber-300 bg-slate-950 px-1 rounded -translate-y-1/2 border border-amber-400/50">
+                        {line}
+                    </span>
+                </div>
+                {displayed.map((g, idx) => {
+                    const val = values[idx];
+                    const isOver = val > line;
+                    const isPush = val === line;
+                    const heightPct = Math.max((val / maxVal) * 100, 8);
+                    return (
+                        <div key={idx} className="flex-1 flex flex-col items-center h-full justify-end relative z-20">
+                            <span className={`text-[10px] font-bold font-mono mb-0.5 ${isOver ? 'text-emerald-400' : isPush ? 'text-slate-400' : 'text-rose-400'}`}>
+                                {val}
+                            </span>
+                            <div
+                                style={{ height: `${heightPct}%` }}
+                                className={`w-full ${gameCount === 10 ? 'max-w-[18px]' : 'max-w-[26px]'} rounded-t ${
+                                    isOver ? 'bg-emerald-500' : isPush ? 'bg-slate-500' : 'bg-rose-500'
+                                }`}
+                            />
+                            <span className="absolute -bottom-5 text-[8px] sm:text-[9px] text-slate-400 whitespace-nowrap">
+                                {g.opponent}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
+const PlayerPropRow = ({ prop, game, marketKey, marketName }: { prop: UIMarketProp, game: UIGame, marketKey: string, marketName: string }) => {
     const { addPick, picks } = useBetSlip();
+    const [showTrend, setShowTrend] = useState(false);
+
+    const isOneSided = prop.underOdds === null || prop.underOdds === undefined;
 
     const handlePick = (pickType: 'over' | 'under') => {
+        const odds = pickType === 'over' ? prop.overOdds : prop.underOdds;
+        if (odds === null || odds === undefined) return;
+
         const teams = game.matchup.includes(' @ ') ? game.matchup.split(' @ ') : game.matchup.split(' vs ');
         const awayName = teams[0] || 'Away';
         const homeName = teams[1] || 'Home';
@@ -124,8 +295,9 @@ const PlayerPropRow = ({ prop, game, marketName }: { prop: UIMarketProp, game: U
             awayTeam: { id: '', name: awayName, logo: '', players: []},
         };
 
-        const odds = pickType === 'over' ? prop.overOdds : prop.underOdds;
-        const pickString = `${pickType.charAt(0).toUpperCase() + pickType.slice(1)} ${prop.line}`;
+        const pickString = isOneSided
+            ? 'Anytime (Yes)'
+            : `${pickType.charAt(0).toUpperCase() + pickType.slice(1)} ${prop.line}`;
 
         addPick({
             game: gameForSlip,
@@ -142,7 +314,7 @@ const PlayerPropRow = ({ prop, game, marketName }: { prop: UIMarketProp, game: U
     const getSelectedPickType = () => {
         const found = picks.find(p => p.marketId === prop.propId);
         if (!found) return null;
-        return found.pick.includes('Over') ? 'over' : 'under';
+        return found.pick.includes('Under') ? 'under' : 'over';
     };
 
     const formatOdds = (odds: number) => {
@@ -152,50 +324,71 @@ const PlayerPropRow = ({ prop, game, marketName }: { prop: UIMarketProp, game: U
     const activeSelection = getSelectedPickType();
 
     return (
-        <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 py-3 px-4 rounded-xl bg-slate-950/60 border border-slate-900/60 hover:border-slate-800/80 transition-all">
-            <div className="sm:col-span-6 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-full bg-slate-900 border border-slate-800 overflow-hidden flex items-center justify-center flex-shrink-0">
-                    <img 
-                        src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(prop.playerName)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffdfbf,ffd5dc`} 
-                        alt={prop.playerName} 
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                    />
+        <div className="py-3 px-4 rounded-xl bg-slate-950/60 border border-slate-900/60 hover:border-slate-800/80 transition-all">
+            <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3">
+                <div className="sm:col-span-5 flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-full bg-slate-900 border border-slate-800 overflow-hidden flex items-center justify-center flex-shrink-0">
+                        <img 
+                            src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(prop.playerName)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffdfbf,ffd5dc`} 
+                            alt={prop.playerName} 
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                        />
+                    </div>
+                    <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-200 truncate">{prop.playerName}</p>
+                        <button
+                            type="button"
+                            onClick={() => setShowTrend(v => !v)}
+                            className="text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 mt-0.5"
+                        >
+                            <BarChart3 className="w-3 h-3" />
+                            <span>{showTrend ? 'Hide Trend' : 'View Trend'}</span>
+                        </button>
+                    </div>
                 </div>
-                <div>
-                    <p className="text-sm font-bold text-slate-200">{prop.playerName}</p>
+                <div className="sm:col-span-2 text-center sm:text-right pr-2">
+                    <p className="text-[10px] font-black uppercase text-slate-500 tracking-wider">Line</p>
+                    <p className="text-base font-black text-indigo-400 font-mono leading-none mt-0.5">{prop.line}</p>
+                </div>
+                <div className={`sm:col-span-5 grid gap-2 ${isOneSided ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                    <Button 
+                        variant="outline"
+                        onClick={() => handlePick('over')}
+                        className={`flex justify-between items-center px-3 py-2 h-9 rounded-lg border font-bold text-xs transition-all ${
+                            activeSelection === 'over' 
+                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500 shadow-lg shadow-indigo-500/10' 
+                            : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-800/80 hover:border-slate-700'
+                        }`}
+                    >
+                        <span className="uppercase tracking-wide font-black">{isOneSided ? 'Yes / Anytime' : 'Over'}</span>
+                        <span className="font-mono text-xs">{formatOdds(prop.overOdds)}</span>
+                    </Button>
+                    {!isOneSided && prop.underOdds !== null && (
+                        <Button
+                            variant="outline"
+                            onClick={() => handlePick('under')}
+                            className={`flex justify-between items-center px-3 py-2 h-9 rounded-lg border font-bold text-xs transition-all ${
+                                activeSelection === 'under' 
+                                ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500 shadow-lg shadow-indigo-500/10' 
+                                : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-800/80 hover:border-slate-700'
+                            }`}
+                        >
+                            <span className="uppercase tracking-wide font-black">Under</span>
+                            <span className="font-mono text-xs">{formatOdds(prop.underOdds)}</span>
+                        </Button>
+                    )}
                 </div>
             </div>
-            <div className="sm:col-span-2 text-center sm:text-right pr-4">
-                <p className="text-xs font-black uppercase text-slate-500 tracking-wider">Line</p>
-                <p className="text-base font-black text-indigo-400 font-mono leading-none mt-0.5">{prop.line}</p>
-            </div>
-            <div className="sm:col-span-4 grid grid-cols-2 gap-2">
-                 <Button 
-                    variant="outline"
-                    onClick={() => handlePick('over')}
-                    className={`flex justify-between items-center px-3 py-2 h-9 rounded-lg border font-bold text-xs transition-all ${
-                        activeSelection === 'over' 
-                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500 shadow-lg shadow-indigo-500/10' 
-                        : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-800/80 hover:border-slate-700'
-                    }`}
-                 >
-                    <span className="uppercase tracking-wide font-black">Over</span>
-                    <span className="font-mono text-xs">{formatOdds(prop.overOdds)}</span>
-                 </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => handlePick('under')}
-                    className={`flex justify-between items-center px-3 py-2 h-9 rounded-lg border font-bold text-xs transition-all ${
-                        activeSelection === 'under' 
-                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500 shadow-lg shadow-indigo-500/10' 
-                        : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-800/80 hover:border-slate-700'
-                    }`}
-                 >
-                    <span className="uppercase tracking-wide font-black">Under</span>
-                    <span className="font-mono text-xs">{formatOdds(prop.underOdds)}</span>
-                 </Button>
-            </div>
+            {showTrend && (
+                <InlinePlayerTrendChart
+                    playerName={prop.playerName}
+                    matchup={game.matchup}
+                    sport={game.sport}
+                    marketKey={marketKey}
+                    line={prop.line}
+                />
+            )}
         </div>
     );
 };
@@ -214,7 +407,7 @@ const MarketAccordion = ({ market, game }: { market: UIMarket, game: UIGame }) =
             </AccordionTrigger>
             <AccordionContent className="p-4 space-y-2 bg-slate-950/20 border-t border-slate-900">
                 {market.props.map(prop => (
-                    <PlayerPropRow key={prop.propId} prop={prop} game={game} marketName={market.marketName} />
+                    <PlayerPropRow key={prop.propId} prop={prop} game={game} marketKey={market.marketKey} marketName={market.marketName} />
                 ))}
             </AccordionContent>
         </AccordionItem>
@@ -267,7 +460,7 @@ export default function PropHubPage() {
     const { toast } = useToast();
     const firestore = useFirestore();
 
-    const [selectedSport, setSelectedSport] = useState<'ALL' | 'NBA' | 'MLB' | 'NHL'>('ALL');
+    const [selectedSport, setSelectedSport] = useState<'ALL' | ActivePropSport>('ALL');
     const [searchQuery, setSearchQuery] = useState('');
 
     const propsQuery = useMemoFirebase(() => {
@@ -284,12 +477,14 @@ export default function PropHubPage() {
             gameId: string;
             matchup: string;
             gameTime: string;
-            sport: 'NBA' | 'MLB';
+            sport: ActivePropSport;
             markets: Map<string, UIMarket>;
         }>();
 
         playerProps.forEach(prop => {
-            const propSport = (prop.sport as 'NBA' | 'MLB') || 'NBA';
+            const rawSport = ((prop.sport as string) || 'NBA').toUpperCase();
+            if (!ACTIVE_PROP_SPORTS.includes(rawSport as ActivePropSport)) return;
+            const propSport = rawSport as ActivePropSport;
             if (!gamesMap.has(prop.gameId)) {
                 gamesMap.set(prop.gameId, {
                     gameId: prop.gameId,
@@ -326,9 +521,7 @@ export default function PropHubPage() {
 
         return Array.from(gamesMap.values()).map(game => {
             const marketsArray = Array.from(game.markets.values()).map(market => {
-                const sortedProps = [...market.props].sort((a, b) => 
-                    a.playerName.localeCompare(b.playerName)
-                );
+                const sortedProps = sortPropsByLikelihood(market.props, market.marketKey);
                 return {
                     ...market,
                     props: sortedProps
@@ -336,11 +529,22 @@ export default function PropHubPage() {
             });
 
             const marketPriority = [
-                'pitcher_strikeouts',
-                'batter_hits',
+                // NBA
                 'player_points',
                 'player_rebounds',
-                'player_assists'
+                'player_assists',
+                'player_threes',
+                // NFL
+                'player_pass_yds',
+                'player_rush_yds',
+                'player_reception_yds',
+                'player_receptions',
+                'player_pass_tds',
+                'player_anytime_td',
+                // EPL
+                'player_goal_scorer_anytime',
+                'player_shots_on_target',
+                'player_shots',
             ];
             
             const sortedMarkets = [...marketsArray].sort((a, b) => {
@@ -413,7 +617,7 @@ export default function PropHubPage() {
         setLoading(true);
         setError(null);
         try {
-            const sportsToSync = selectedSport === 'ALL' ? ['NBA', 'MLB'] : [selectedSport];
+            const sportsToSync = selectedSport === 'ALL' ? ACTIVE_PROP_SPORTS : [selectedSport];
             let totalSynced = 0;
 
             for (const s of sportsToSync) {
@@ -485,16 +689,16 @@ export default function PropHubPage() {
                             🏀 NBA
                         </TabsTrigger>
                         <TabsTrigger 
-                            value="MLB" 
+                            value="NFL" 
                             className="text-xs uppercase font-black px-4 py-2 rounded-lg data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
                         >
-                            ⚾ MLB
+                            🏈 NFL
                         </TabsTrigger>
                         <TabsTrigger 
-                            value="NHL" 
+                            value="EPL" 
                             className="text-xs uppercase font-black px-4 py-2 rounded-lg data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
                         >
-                            🏒 NHL
+                            ⚽ EPL
                         </TabsTrigger>
                     </TabsList>
                 </Tabs>
@@ -540,28 +744,8 @@ export default function PropHubPage() {
                 </Card>
             )}
             
-            {/* NHL TBD State */}
-            {selectedSport === 'NHL' && (
-                <Card className="border-slate-800/80 bg-slate-950/20 backdrop-blur-md rounded-2xl shadow-xl">
-                    <CardContent className="p-12 text-center flex flex-col items-center justify-center gap-4">
-                        <div className="w-16 h-16 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 text-2xl">
-                            🏒
-                        </div>
-                        <div className="space-y-1">
-                            <h3 className="text-lg font-bold text-white uppercase tracking-wider">NHL Player Props: TBD</h3>
-                            <p className="text-sm text-slate-400 max-w-md">
-                                NHL player proposition markets and statistical models are currently in development and coming soon. NBA & MLB props and real-time game scores remain active.
-                            </p>
-                            <Badge variant="outline" className="border-amber-500/30 text-amber-400 bg-amber-500/10 text-xs font-semibold mt-3">
-                                Coming Soon
-                            </Badge>
-                        </div>
-                    </CardContent>
-                </Card>
-            )}
-
             {/* No Active Props State */}
-            {selectedSport !== 'NHL' && !isLoadingProps && !loading && filteredGames.length === 0 && (
+            {!isLoadingProps && !loading && filteredGames.length === 0 && (
                 <Card className="border-slate-800/80 bg-slate-950/20 backdrop-blur-md rounded-2xl shadow-xl">
                     <CardContent className="p-12 text-center flex flex-col items-center justify-center gap-4">
                         <div className="w-16 h-16 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 text-2xl">
@@ -572,7 +756,7 @@ export default function PropHubPage() {
                             <p className="text-sm text-slate-500 max-w-sm">
                                 {searchQuery 
                                     ? "No matches found for your search query. Try typing another player, team, or prop market." 
-                                    : "No player props are currently loaded for upcoming games. Lines will update in the next scheduled morning cycle."}
+                                    : "No player props are currently loaded for upcoming NBA, NFL, or EPL games. Open a game on the Dashboard or click Sync to load props."}
                             </p>
                         </div>
                     </CardContent>
@@ -580,7 +764,7 @@ export default function PropHubPage() {
             )}
 
             {/* Games and Props Accordions */}
-            {selectedSport !== 'NHL' && !isLoadingProps && !loading && filteredGames.length > 0 && (
+            {!isLoadingProps && !loading && filteredGames.length > 0 && (
                 <Accordion type="multiple" className="w-full space-y-4">
                     {filteredGames.map(game => (
                         <GameAccordion key={game.gameId} game={game} />

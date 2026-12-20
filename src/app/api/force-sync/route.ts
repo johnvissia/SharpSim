@@ -5,6 +5,9 @@ import { sportKeyMapping } from '@/lib/sports';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300; // Allow 5 minutes for syncing odds from 8 sports sequentially
 
+// Only sync active focus sports daily (UCL, NHL, etc. paused until further notice).
+const ENABLED_SYNC_SPORTS = new Set(['NBA', 'NFL', 'EPL']);
+
 export async function POST(request: NextRequest) {
     return GET(request);
 }
@@ -23,20 +26,67 @@ export async function GET(request: NextRequest) {
 
         console.log("=== API ROUTE FORCE SYNC ===");
         let totalGames = 0;
+        let remainingCredits: number | null = null;
+        const bySport: Record<string, { status: string; count: number; error?: string }> = {};
+        const errors: string[] = [];
 
-        for (const sport of Object.values(sportKeyMapping)) {
+        // Check active sports first (0 credit cost) to skip off-season sports cleanly
+        let activeSportKeys: Set<string> | null = null;
+        try {
+            const sportsRes = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${API_KEY}`, {
+                headers: { 'User-Agent': 'Mozilla/5.0' }
+            });
+            if (sportsRes.ok) {
+                const sportsList = await sportsRes.json();
+                if (Array.isArray(sportsList)) {
+                    activeSportKeys = new Set(sportsList.filter((s: any) => s.active).map((s: any) => s.key));
+                }
+                const rem = sportsRes.headers.get('x-requests-remaining');
+                if (rem !== null) remainingCredits = Number(rem);
+            }
+        } catch (e: any) {
+            console.warn('Could not check active sports list:', e.message);
+        }
+
+        for (const [label, sport] of Object.entries(sportKeyMapping)) {
+            if (!ENABLED_SYNC_SPORTS.has(label)) {
+                bySport[label] = { status: 'paused', count: 0 };
+                continue;
+            }
+            if (activeSportKeys && !activeSportKeys.has(sport)) {
+                bySport[label] = { status: 'off_season', count: 0 };
+                console.log(`Skipping off-season sport ${label} (${sport})`);
+                continue;
+            }
+
             try {
-                console.log(`Fetching odds for ${sport}...`);
-                const res = await fetch(`https://api.the-odds-api.com/v4/sports/${sport}/odds/?apiKey=${API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`, {
+                console.log(`Fetching odds for ${label} (${sport})...`);
+                let res = await fetch(`https://api.the-odds-api.com/v4/sports/${sport}/odds/?apiKey=${API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`, {
                     headers: { 'User-Agent': 'Mozilla/5.0' }
                 });
+                if (res.status === 429) {
+                    await new Promise(r => setTimeout(r, 2000));
+                    res = await fetch(`https://api.the-odds-api.com/v4/sports/${sport}/odds/?apiKey=${API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`, {
+                        headers: { 'User-Agent': 'Mozilla/5.0' }
+                    });
+                }
+                const rem = res.headers.get('x-requests-remaining');
+                if (rem !== null) remainingCredits = Number(rem);
+
                 if (!res.ok) {
-                    console.warn(`Could not fetch odds for ${sport}: HTTP ${res.status}`);
+                    const errText = await res.text().catch(() => '');
+                    console.warn(`Could not fetch odds for ${label} (${sport}): HTTP ${res.status} ${errText}`);
+                    bySport[label] = { status: `error_${res.status}`, count: 0, error: errText };
+                    errors.push(`${label}: HTTP ${res.status}`);
+                    if (res.status === 401 || res.status === 403) break;
                     continue;
                 }
 
                 const data = await res.json();
-                if (!data || data.length === 0) continue;
+                if (!Array.isArray(data) || data.length === 0) {
+                    bySport[label] = { status: 'no_games', count: 0 };
+                    continue;
+                }
 
                 const batch: Array<{ id: string; data: Record<string, any> }> = [];
                 for (const game of data) {
@@ -63,14 +113,25 @@ export async function GET(request: NextRequest) {
 
                 if (batch.length > 0) {
                     await batchSetRestDocs('daily_games', batch);
+                    bySport[label] = { status: 'synced', count: batch.length };
+                } else {
+                    bySport[label] = { status: 'all_frozen', count: 0 };
                 }
-                console.log(`Saved ${batch.length} games for ${sport}`);
+                console.log(`Saved ${batch.length} games for ${label} (${sport})`);
             } catch (sportErr: any) {
-                console.error(`Error syncing odds for ${sport}:`, sportErr.message);
+                console.error(`Error syncing odds for ${label} (${sport}):`, sportErr.message);
+                bySport[label] = { status: 'error', count: 0, error: sportErr.message };
+                errors.push(`${label}: ${sportErr.message}`);
             }
         }
 
-        return NextResponse.json({ success: true, totalGames });
+        return NextResponse.json({
+            success: errors.length === 0,
+            totalGames,
+            remainingCredits,
+            bySport,
+            errors
+        });
     } catch (err: any) {
         console.error(err);
         return NextResponse.json({ success: false, error: err.message });

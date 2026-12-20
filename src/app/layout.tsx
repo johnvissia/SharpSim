@@ -5,6 +5,7 @@ import { SiteLayout } from '@/components/layout/site-layout';
 import { FirebaseClientProvider } from '@/firebase/client-provider';
 import { BetSlipProvider } from '@/context/BetSlipContext';
 import { AppModeProvider } from '@/context/AppModeContext';
+import { OddsFormatProvider } from '@/context/OddsFormatContext';
 import { ActivityTracker } from '@/components/analytics/ActivityTracker';
 
 export const viewport: Viewport = {
@@ -67,9 +68,11 @@ export default function RootLayout({
         <FirebaseClientProvider>
           <ActivityTracker />
           <AppModeProvider>
-            <BetSlipProvider>
-              <SiteLayout>{children}</SiteLayout>
-            </BetSlipProvider>
+            <OddsFormatProvider>
+              <BetSlipProvider>
+                <SiteLayout>{children}</SiteLayout>
+              </BetSlipProvider>
+            </OddsFormatProvider>
           </AppModeProvider>
         </FirebaseClientProvider>
         <Toaster />

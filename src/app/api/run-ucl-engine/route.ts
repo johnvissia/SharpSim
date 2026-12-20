@@ -136,7 +136,7 @@ export async function POST() {
 
         const events = Array.from(eventsMap.values());
         const calculatedFixtures: any[] = [];
-        const dailyGames = await resilientGetCollection<any>('daily_games', 100).catch(() => []);
+        const dailyGames = await resilientGetCollection<any>('daily_games', 3000).catch(() => []);
 
         for (const event of events) {
             const eventTime = new Date(event.date).getTime();

@@ -94,7 +94,7 @@ export async function getRestDoc<T = any>(collectionName: string, docId: string,
     return obj as T;
 }
 
-export async function getRestCollectionDocs<T = any>(collectionName: string, pageSize = 300): Promise<T[]> {
+export async function getRestCollectionDocs<T = any>(collectionName: string, limit = 300): Promise<T[]> {
     let headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' };
     try {
         const token = await getFirebaseAuthToken();
@@ -104,24 +104,38 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, pag
     } catch (e) {
         // Continue without auth header if token fetch fails
     }
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${pageSize}`;
-    const res = await fetch(url, {
-        cache: 'no-store',
-        headers
-    });
-    if (!res.ok) {
-        throw new Error(`getRestCollectionDocs failed: ${res.statusText}`);
-    }
-    const data = await res.json();
-    const docs = data.documents || [];
-    return docs.map((d: any) => {
-        const id = d.name.split('/').pop();
-        const obj: any = { id };
-        for (const [k, v] of Object.entries(d.fields || {})) {
-            obj[k] = parseFirestoreValue(v);
+
+    const pageSize = Math.min(Math.max(limit, 1), 300);
+    const results: T[] = [];
+    let pageToken = '';
+
+    while (results.length < limit) {
+        const remaining = limit - results.length;
+        const thisPageSize = Math.min(pageSize, remaining);
+        const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+        const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${thisPageSize}${tokenParam}`;
+        const res = await fetch(url, {
+            cache: 'no-store',
+            headers
+        });
+        if (!res.ok) {
+            throw new Error(`getRestCollectionDocs failed: ${res.statusText}`);
         }
-        return obj as T;
-    });
+        const data = await res.json();
+        const docs = data.documents || [];
+        for (const d of docs) {
+            const id = d.name.split('/').pop();
+            const obj: any = { id };
+            for (const [k, v] of Object.entries(d.fields || {})) {
+                obj[k] = parseFirestoreValue(v);
+            }
+            results.push(obj as T);
+        }
+        if (!data.nextPageToken || docs.length === 0) break;
+        pageToken = data.nextPageToken;
+    }
+
+    return results;
 }
 
 export async function updateRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {

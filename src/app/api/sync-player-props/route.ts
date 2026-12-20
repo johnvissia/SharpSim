@@ -6,38 +6,64 @@ import { batchSetRestDocs } from '@/lib/firestore-rest';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
+const SPORT_CONFIG: Record<string, { sportKey: string; markets: string }> = {
+    NBA: {
+        sportKey: 'basketball_nba',
+        markets: 'player_points,player_rebounds,player_assists,player_threes',
+    },
+    NFL: {
+        sportKey: 'americanfootball_nfl',
+        markets: 'player_pass_yds,player_rush_yds,player_reception_yds,player_pass_tds,player_receptions,player_anytime_td',
+    },
+    EPL: {
+        sportKey: 'soccer_epl',
+        markets: 'player_goal_scorer_anytime,player_shots_on_target,player_shots,player_assists',
+    },
+};
+
+const ONE_SIDED_MARKETS = new Set(['player_anytime_td', 'player_goal_scorer_anytime']);
+
 function getMarketDisplayName(marketKey: string, sport: string): string {
     if (sport === 'NBA') {
-        if (marketKey === 'player_points') return 'Points';
-        return marketKey;
+        const nbaMapping: Record<string, string> = {
+            'player_points': 'Points',
+            'player_rebounds': 'Rebounds',
+            'player_assists': 'Assists',
+            'player_threes': '3-Pointers',
+            'player_blocks': 'Blocks',
+            'player_steals': 'Steals',
+            'player_turnovers': 'Turnovers',
+            'player_points_rebounds_assists': 'Pts + Reb + Ast',
+            'player_points_rebounds': 'Pts + Reb',
+            'player_points_assists': 'Pts + Ast',
+            'player_rebounds_assists': 'Reb + Ast',
+        };
+        return nbaMapping[marketKey] || marketKey;
     }
-    
+
     if (sport === 'NFL') {
         const nflMapping: Record<string, string> = {
             'player_pass_yds': 'Passing Yards',
             'player_rush_yds': 'Rushing Yards',
             'player_reception_yds': 'Receiving Yards',
             'player_pass_tds': 'Passing TDs',
+            'player_receptions': 'Receptions',
             'player_anytime_td': 'Anytime TD',
         };
         return nflMapping[marketKey] || marketKey;
     }
-    
-    // MLB Mapping
-    const mapping: Record<string, string> = {
-        'pitcher_strikeouts': 'Strikeouts',
-        'batter_hits': 'Hits',
-        'batter_home_runs': 'Home Runs',
-        'batter_rbis': 'RBIs',
-        'batter_runs_scored': 'Runs Scored',
-        'batter_total_bases': 'Total Bases',
-        'pitcher_walks': 'Pitcher Walks',
-        'batter_stolen_bases': 'Stolen Bases',
-        'pitcher_earned_runs': 'Earned Runs',
-        'pitcher_hits_allowed': 'Hits Allowed',
-    };
-    
-    return mapping[marketKey] || marketKey;
+
+    if (sport === 'EPL') {
+        const eplMapping: Record<string, string> = {
+            'player_goal_scorer_anytime': 'Anytime Goal Scorer',
+            'player_shots_on_target': 'Shots on Target',
+            'player_shots': 'Total Shots',
+            'player_assists': 'Assists',
+        };
+        return eplMapping[marketKey] || marketKey;
+    }
+
+    return marketKey;
 }
 
 export async function POST(request: NextRequest) {
@@ -66,139 +92,176 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        if (sport !== 'NBA' && sport !== 'MLB' && sport !== 'NFL') {
-            return NextResponse.json({ error: `Unsupported sport: ${sport}` }, { status: 400 });
+        if (!SPORT_CONFIG[sport]) {
+            return NextResponse.json(
+                { error: `Unsupported or paused sport: ${sport}. Active sports: NBA, NFL, EPL.` },
+                { status: 400 }
+            );
         }
 
         console.log(`[PLAYER PROPS API] Starting sync for sport: ${sport}...`);
 
         // 1. Clean up stale props (e.g., commenceTime older than 6 hours ago)
         try {
-            const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
-            const stalePropsSnapshot = await db.collection('player_props')
-                .where('commenceTime', '<', sixHoursAgo)
-                .get();
+            if (db) {
+                const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+                const stalePropsSnapshot = await db.collection('player_props')
+                    .where('commenceTime', '<', sixHoursAgo)
+                    .get();
 
-            if (!stalePropsSnapshot.empty) {
-                console.log(`[PLAYER PROPS API] Cleaning up ${stalePropsSnapshot.size} stale player props...`);
-                let deleteBatch = db.batch();
-                let deleteCount = 0;
-                for (const doc of stalePropsSnapshot.docs) {
-                    deleteBatch.delete(doc.ref);
-                    deleteCount++;
-                    if (deleteCount % 500 === 0) {
-                        await deleteBatch.commit();
-                        deleteBatch = db.batch();
+                if (!stalePropsSnapshot.empty) {
+                    console.log(`[PLAYER PROPS API] Cleaning up ${stalePropsSnapshot.size} stale player props...`);
+                    let deleteBatch = db.batch();
+                    let deleteCount = 0;
+                    for (const doc of stalePropsSnapshot.docs) {
+                        deleteBatch.delete(doc.ref);
+                        deleteCount++;
+                        if (deleteCount % 500 === 0) {
+                            await deleteBatch.commit();
+                            deleteBatch = db.batch();
+                        }
                     }
+                    if (deleteCount % 500 !== 0) {
+                        await deleteBatch.commit();
+                    }
+                    console.log(`[PLAYER PROPS API] Successfully cleaned up ${deleteCount} stale props.`);
                 }
-                if (deleteCount % 500 !== 0) {
-                    await deleteBatch.commit();
-                }
-                console.log(`[PLAYER PROPS API] Successfully cleaned up ${deleteCount} stale props.`);
             }
         } catch (cleanupErr) {
-            console.error("[PLAYER PROPS API] Failed to cleanup stale props:", cleanupErr);
+            console.warn("[PLAYER PROPS API] Skipped stale props cleanup:", cleanupErr);
         }
 
         // 2. Fetch active events for the sport
-        const sportKey = sport === 'NBA' ? 'basketball_nba' : sport === 'NFL' ? 'americanfootball_nfl' : 'baseball_mlb';
-        const markets = sport === 'NBA' 
-            ? 'player_points,player_rebounds,player_assists,player_threes'
-            : sport === 'NFL'
-                ? 'player_pass_yds,player_rush_yds,player_reception_yds,player_pass_tds,player_anytime_td'
-                : 'pitcher_strikeouts,batter_hits,batter_home_runs,batter_rbis,batter_runs_scored,batter_total_bases,pitcher_walks,batter_stolen_bases,pitcher_earned_runs,pitcher_hits_allowed';
+        const { sportKey, markets } = SPORT_CONFIG[sport];
 
         const eventsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events?apiKey=${API_KEY}`);
         if (!eventsRes.ok) throw new Error(`Odds API Events error: ${eventsRes.status}`);
         const events = await eventsRes.json();
 
-        console.log(`[PLAYER PROPS API] Found ${events.length} active ${sport} events`);
+        // Limit optional batch window to next 36 hours (or caller override via ?hours=...) to protect Odds API credits
+        const { searchParams } = new URL(request.url);
+        const hoursParam = Number(searchParams.get('hours') || 36);
+        const maxWindowMs = (Number.isFinite(hoursParam) && hoursParam > 0 ? hoursParam : 36) * 60 * 60 * 1000;
+        const maxEventsParam = Number(searchParams.get('maxEvents') || 0);
+
+        console.log(`[PLAYER PROPS API] Found ${events.length} active ${sport} events (window: ${hoursParam}h)`);
 
         let count = 0;
+        let eventsSynced = 0;
+        let remainingCredits: number | null = null;
 
         // 3. For each event, fetch player props
         for (const event of events) {
+            if (maxEventsParam > 0 && eventsSynced >= maxEventsParam) break;
+
             const gameStart = new Date(event.commence_time).getTime();
             const now = new Date().getTime();
             const timeLimitMs = 15 * 60 * 1000;
             
             // Freeze the line 15 minutes before the game time
             if (now >= gameStart - timeLimitMs) {
-                console.log(`[PLAYER PROPS API] Skipping event ${event.id} (frozen/in-progress)`);
+                continue;
+            }
+            if (gameStart - now > maxWindowMs) {
                 continue;
             }
 
             console.log(`[PLAYER PROPS API] Fetching props for ${event.away_team} @ ${event.home_team}...`);
 
-            const propsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events/${event.id}/odds?apiKey=${API_KEY}&regions=us&markets=${markets}&oddsFormat=american&bookmakers=pinnacle,draftkings,fanduel`);
+            const propsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events/${event.id}/odds?apiKey=${API_KEY}&regions=us&markets=${markets}&oddsFormat=american&bookmakers=fanduel,draftkings,pinnacle`);
+
+            const rem = propsRes.headers.get('x-requests-remaining');
+            if (rem !== null) remainingCredits = Number(rem);
 
             if (!propsRes.ok) {
                 console.error(`[PLAYER PROPS API] Failed to fetch props for ${event.id}: ${propsRes.status}`);
+                if (propsRes.status === 401 || propsRes.status === 403) break;
                 continue;
             }
 
             const gameOdds = await propsRes.json();
+            eventsSynced++;
             if (!gameOdds.bookmakers || gameOdds.bookmakers.length === 0) continue;
 
-            const bookmaker = gameOdds.bookmakers.find((b: any) => b.key === 'pinnacle') ||
-                gameOdds.bookmakers.find((b: any) => b.key === 'draftkings') ||
-                gameOdds.bookmakers[0];
+            // Merge markets across preferred bookmakers so EPL shots/assists (FanDuel) combine with DraftKings lines
+            const bkPriority = ['fanduel', 'draftkings', 'pinnacle'];
+            const sortedBooks = [...gameOdds.bookmakers].sort((a: any, b: any) => {
+                const ia = bkPriority.indexOf(a.key);
+                const ib = bkPriority.indexOf(b.key);
+                return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            });
 
-            if (!bookmaker.markets || bookmaker.markets.length === 0) continue;
+            const seenMarkets = new Set<string>();
+            const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
 
-            for (const market of bookmaker.markets) {
-                const marketKey = market.key;
-                if (!market.outcomes) continue;
+            for (const bookmaker of sortedBooks) {
+                if (!bookmaker.markets || bookmaker.markets.length === 0) continue;
 
-                const marketDisplayName = getMarketDisplayName(marketKey, sport);
-                const playerMap = new Map<string, any>();
+                for (const market of bookmaker.markets) {
+                    const marketKey = market.key;
+                    if (!market.outcomes || seenMarkets.has(marketKey)) continue;
+                    seenMarkets.add(marketKey);
 
-                market.outcomes.forEach((outcome: any) => {
-                    const playerName = outcome.description;
-                    const playerKey = `${playerName}_${marketKey}`;
+                    const marketDisplayName = getMarketDisplayName(marketKey, sport);
+                    const isOneSided = ONE_SIDED_MARKETS.has(marketKey);
+                    const playerMap = new Map<string, any>();
 
-                    if (!playerMap.has(playerKey)) {
-                        playerMap.set(playerKey, {
-                            id: `${event.id}_${playerName.replace(/\s+/g, '_')}_${marketKey}`,
-                            gameId: event.id,
-                            playerName: playerName,
-                            playerId: playerName.replace(/\s+/g, '_'),
-                            matchup: `${event.away_team} @ ${event.home_team}`,
-                            commenceTime: event.commence_time,
-                            market: marketDisplayName,
-                            marketKey: marketKey,
-                            sport: sport,
-                        });
+                    market.outcomes.forEach((outcome: any) => {
+                        const playerName = outcome.description;
+                        if (!playerName) return;
+                        const playerKey = `${playerName}_${marketKey}`;
+
+                        if (!playerMap.has(playerKey)) {
+                            playerMap.set(playerKey, {
+                                id: `${event.id}_${playerName.replace(/\s+/g, '_')}_${marketKey}`,
+                                gameId: event.id,
+                                playerName: playerName,
+                                playerId: playerName.replace(/\s+/g, '_'),
+                                matchup: `${event.away_team} @ ${event.home_team}`,
+                                commenceTime: event.commence_time,
+                                market: marketDisplayName,
+                                marketKey: marketKey,
+                                sport: sport,
+                                updatedAt: new Date().toISOString(),
+                            });
+                        }
+
+                        const prop = playerMap.get(playerKey);
+                        if (outcome.name === 'Over') {
+                            prop.line = outcome.point;
+                            prop.overOdds = outcome.price;
+                        } else if (outcome.name === 'Under') {
+                            prop.line = outcome.point;
+                            prop.underOdds = outcome.price;
+                        } else if (outcome.name === 'Yes' && isOneSided) {
+                            prop.line = 0.5;
+                            prop.overOdds = outcome.price;
+                            prop.underOdds = null;
+                        }
+                    });
+
+                    for (const prop of playerMap.values()) {
+                        if (isOneSided) {
+                            if (prop.overOdds === undefined) continue;
+                        } else if (prop.line === undefined || prop.overOdds === undefined || prop.underOdds === undefined) {
+                            continue;
+                        }
+                        propsToSave.push({ id: prop.id, data: prop });
+                        count++;
                     }
-
-                    const prop = playerMap.get(playerKey);
-                    if (outcome.name === 'Over') {
-                        prop.line = outcome.point;
-                        prop.overOdds = outcome.price;
-                    } else if (outcome.name === 'Under') {
-                        prop.line = outcome.point;
-                        prop.underOdds = outcome.price;
-                    }
-                });
-
-                const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
-                for (const prop of playerMap.values()) {
-                    if (prop.line === undefined || prop.overOdds === undefined || prop.underOdds === undefined) continue;
-                    propsToSave.push({ id: prop.id, data: prop });
-                    count++;
-                }
-
-                if (propsToSave.length > 0) {
-                    await batchSetRestDocs('player_props', propsToSave);
                 }
             }
 
+            if (propsToSave.length > 0) {
+                await batchSetRestDocs('player_props', propsToSave);
+            }
+
             // Small delay to respect rate limits
-            await new Promise(r => setTimeout(r, 300));
+            await new Promise(r => setTimeout(r, 250));
         }
 
-        console.log(`[PLAYER PROPS API] Successfully synced ${count} ${sport} props.`);
-        return NextResponse.json({ success: true, count, sport });
+        console.log(`[PLAYER PROPS API] Successfully synced ${count} ${sport} props across ${eventsSynced} event(s).`);
+        return NextResponse.json({ success: true, count, eventsSynced, sport, remainingCredits });
     } catch (error: any) {
         console.error("[PLAYER PROPS API] Error:", error);
         return NextResponse.json({ error: error.message }, { status: 500 });

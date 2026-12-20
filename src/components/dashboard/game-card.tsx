@@ -1,17 +1,10 @@
 'use client';
 import React from 'react';
-import type { Game, Team, SportName } from '@/lib/types';
+import type { Game, Team } from '@/lib/types';
 import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
-import { Ticket, User, Trophy } from 'lucide-react';
+import { Ticket } from 'lucide-react';
 import { useBetSlip, type BetSlipPick } from '@/context/BetSlipContext';
+import { useOddsFormat } from '@/context/OddsFormatContext';
 import { sportIconMap } from '@/lib/team-logos';
 import Image from 'next/image';
 
@@ -20,23 +13,36 @@ const OddsButton = ({
   children,
   disabled = false,
   isSelected = false,
-  className = "",
+  isModelPick = false,
 }: {
   onClick: (e: React.MouseEvent) => void;
   children: React.ReactNode;
   disabled?: boolean;
   isSelected?: boolean;
-  className?: string;
-}) => (
-  <Button
-    variant={isSelected ? "secondary" : "outline"}
-    className={`w-full h-auto min-h-[3.5rem] flex flex-col items-center justify-center p-1 text-sm leading-tight ${className}`}
-    onClick={onClick}
-    disabled={disabled}
-  >
-    {children}
-  </Button>
-);
+  isModelPick?: boolean;
+}) => {
+  let stateClass =
+    'bg-slate-900/70 border-slate-800 text-slate-200 hover:bg-slate-800/80 hover:border-slate-600';
+
+  if (isSelected) {
+    // Selected betslip pick: clean indigo border + subtle tinted fill (never solid yellow)
+    stateClass = 'bg-indigo-600/20 border-indigo-500 text-white hover:bg-indigo-600/25';
+  } else if (isModelPick) {
+    // Model pick: crisp emerald border + subtle tinted fill
+    stateClass = 'bg-emerald-500/10 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/15';
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`w-full h-11 rounded-md border flex flex-col items-center justify-center px-1.5 text-xs leading-tight transition-colors disabled:opacity-40 disabled:pointer-events-none ${stateClass}`}
+    >
+      {children}
+    </button>
+  );
+};
 
 const getAbbreviatedLeague = (game: Game): string => {
   const sport = (game.sport || '').toUpperCase();
@@ -76,7 +82,6 @@ const getMascot = (fullName: string) => {
 };
 
 const getModelPick = (game: Game) => {
-  // For NHL games, model is TBD (Coming Soon)
   if (game.sport === 'NHL' || getAbbreviatedLeague(game) === 'NHL') {
     return null;
   }
@@ -94,7 +99,6 @@ const getModelPick = (game: Game) => {
     return pts > 0 ? `+${pts}` : `${pts}`;
   };
 
-  // 1. If explicit model prediction exists, compare market spread to model
   if (game.modelPrediction) {
     const recSide = game.modelPrediction.recommendedSide ? norm(game.modelPrediction.recommendedSide) : '';
 
@@ -120,7 +124,6 @@ const getModelPick = (game: Game) => {
       }
     }
 
-    // Fallback: If recommendedSide is missing but projectedSpread & market spread exist
     if (game.modelPrediction.projectedSpread !== undefined && homeSpread !== undefined) {
       const edge = homeSpread - game.modelPrediction.projectedSpread;
       if (edge >= 0.3) {
@@ -148,8 +151,23 @@ const getModelPick = (game: Game) => {
   return null;
 };
 
-export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGameClick: (game: Game) => void, hasActiveBet: boolean }) {
+const formatSpread = (pts?: number) => {
+  if (pts === undefined || pts === null) return '-';
+  if (pts === 0) return 'PK';
+  return pts > 0 ? `+${pts}` : `${pts}`;
+};
+
+export function GameCard({
+  game,
+  onGameClick,
+  hasActiveBet,
+}: {
+  game: Game;
+  onGameClick: (game: Game) => void;
+  hasActiveBet: boolean;
+}) {
   const { picks, addPick } = useBetSlip();
+  const { formatOdds } = useOddsFormat();
 
   const isLive = game.statusState === 'in';
   const isFinal = game.statusState === 'post';
@@ -163,19 +181,19 @@ export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGa
 
   const gameDate = new Date(game.startTime);
   const now = new Date();
-  const isToday =
-    now.toLocaleDateString('en-CA') === gameDate.toLocaleDateString('en-CA');
+  const isToday = now.toLocaleDateString('en-CA') === gameDate.toLocaleDateString('en-CA');
 
-  const gameTimeOrStatus = isLive || isFinal
-    ? game.statusDetail
-    : isToday
-      ? gameDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-      : gameDate.toLocaleString([], {
-          month: 'short',
-          day: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit',
-        });
+  const gameTimeOrStatus =
+    isLive || isFinal
+      ? game.statusDetail
+      : isToday
+        ? gameDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : gameDate.toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          });
 
   const handleBetSelection = (
     e: React.MouseEvent,
@@ -184,129 +202,130 @@ export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGa
     betType: 'moneyline' | 'spread' | 'total'
   ) => {
     e.stopPropagation();
-    addPick({ 
-      pick, 
-      odds, 
-      betType, 
-      game, 
-      marketId: `${game.id}-${betType}` 
+    addPick({
+      pick,
+      odds,
+      betType,
+      game,
+      marketId: `${game.id}-${betType}`,
     });
   };
-  
+
   const { odds, liveScore } = game;
   const homeSpreadPoints = odds?.spread?.points ?? 0;
   const awaySpreadPoints = -homeSpreadPoints;
-
-  const isAwayFav = (odds?.spread?.away ?? 0) < 0;
-  const isHomeFav = (odds?.spread?.home ?? 0) < 0;
-
   const modelPick = getModelPick(game);
-  
-  const TeamRow = ({ 
-    team, 
-    score, 
-    isFav, 
-    mlOdds, 
-    spreadPoints, 
-    spreadOdds, 
+
+  const TeamRow = ({
+    team,
+    score,
+    mlOdds,
+    spreadPoints,
+    spreadOdds,
     totalType,
     totalPoints,
-    totalOdds 
-  }: { 
-    team: Team, 
-    score?: number, 
-    isFav: boolean,
-    mlOdds?: number,
-    spreadPoints?: number,
-    spreadOdds?: number,
-    totalType?: 'Over' | 'Under',
-    totalPoints?: number,
-    totalOdds?: number
+    totalOdds,
+  }: {
+    team: Team;
+    score?: number;
+    mlOdds?: number;
+    spreadPoints?: number;
+    spreadOdds?: number;
+    totalType?: 'Over' | 'Under';
+    totalPoints?: number;
+    totalOdds?: number;
   }) => {
     const FallbackIcon = sportIconMap[game.sport] || sportIconMap.Default;
     const showScore = isLive || isFinal;
-    const isPickedWinner = canBet && modelPick && modelPick.teamName === team.name;
-    
+    const isSpreadModelPick = Boolean(canBet && modelPick && modelPick.teamName === team.name);
+
+    const spreadPickStr = `${team.name} ${formatSpread(spreadPoints)}`;
+    const totalPickStr = `${totalType} ${totalPoints}`;
+
     return (
-      <div className={`flex items-center ${showScore ? 'gap-2' : 'gap-3'} w-full`}>
+      <div className="flex items-center gap-3 w-full">
         {/* Team Identity */}
-        <div className={`flex-grow flex items-center ${showScore ? 'gap-2' : 'gap-3'} min-w-0 ${showScore ? 'pr-0' : 'pr-2'}`}>
-          <div className={`${showScore ? 'w-7 h-7' : 'w-9 h-9'} flex-shrink-0 flex items-center justify-center bg-slate-900/40 rounded-full border border-slate-800/50`}>
+        <div className="flex-grow flex items-center gap-2.5 min-w-0">
+          <div className={`${showScore ? 'w-6 h-6' : 'w-7 h-7'} flex-shrink-0 flex items-center justify-center`}>
             {team.logo ? (
-              <Image src={team.logo} alt={team.name} width={showScore ? 28 : 36} height={showScore ? 28 : 36} className={`${showScore ? 'w-7 h-7' : 'w-9 h-9'} object-contain p-1`} />
+              <Image
+                src={team.logo}
+                alt={team.name}
+                width={showScore ? 24 : 28}
+                height={showScore ? 24 : 28}
+                className={`${showScore ? 'w-6 h-6' : 'w-7 h-7'} object-contain`}
+              />
             ) : (
-              <FallbackIcon className={`${showScore ? 'w-5 h-5' : 'w-7 h-7'} text-muted-foreground`} />
+              <FallbackIcon className={`${showScore ? 'w-4 h-4' : 'w-5 h-5'} text-slate-500`} />
             )}
           </div>
           <div className="flex flex-col min-w-0 flex-shrink">
-            <div className="flex items-center">
-              <span className={`${showScore ? 'text-[10px] md:text-xs' : 'text-xs md:text-sm'} font-black truncate leading-tight text-white uppercase tracking-tight`}>
-                {team.name}
-              </span>
-              {isPickedWinner && (
-                <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[8px] font-black uppercase tracking-tighter px-1.5 py-0 ml-1.5 shrink-0">
-                  SPREAD PICK {modelPick?.spreadText ? `(${modelPick.spreadText})` : ''}
-                </Badge>
-              )}
-            </div>
+            <span className={`${showScore ? 'text-xs' : 'text-sm'} font-medium text-slate-100 truncate leading-tight`}>
+              {team.name}
+            </span>
             {game.sport === 'MLB' && canBet && team.startingPitcher && (
-              <span className="text-[9px] text-slate-500 truncate font-medium">
+              <span className="text-[11px] text-slate-500 truncate">
                 {team.startingPitcher.name} ({team.startingPitcher.era} ERA)
               </span>
             )}
           </div>
-          {showScore && (typeof score === 'number') && (
-            <span className="ml-auto text-xl md:text-2xl font-black text-white px-1 italic tracking-tighter">
+          {showScore && typeof score === 'number' && (
+            <span className="ml-auto text-lg font-semibold text-white tabular-nums pl-2">
               {score}
             </span>
           )}
         </div>
 
-        {/* Odds Grid for this team */}
+        {/* Odds Columns */}
         {canBet && odds ? (
           <div className="flex gap-2 flex-shrink-0">
             {/* Moneyline */}
             <div className="w-[68px]">
-              <OddsButton 
+              <OddsButton
                 onClick={(e) => handleBetSelection(e, team.name, mlOdds!, 'moneyline')}
                 isSelected={isPickInSlip('moneyline', team.name)}
-                className="h-11 text-xs"
+                disabled={mlOdds === undefined}
               >
-                <span className="font-bold text-white uppercase">{mlOdds! > 0 ? `+${mlOdds}` : mlOdds}</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatOdds(mlOdds)}
+                </span>
               </OddsButton>
             </div>
 
             {/* Spread */}
             <div className="w-[78px]">
-              <OddsButton 
-                onClick={(e) => handleBetSelection(e, `${team.name} ${spreadPoints! > 0 ? `+${spreadPoints}` : spreadPoints}`, spreadOdds!, 'spread')}
-                isSelected={isPickInSlip('spread', `${team.name} ${spreadPoints! > 0 ? `+${spreadPoints}` : spreadPoints}`)}
-                className={`h-11 text-xs transition-all ${
-                  isPickedWinner 
-                    ? 'border-emerald-500/70 bg-emerald-500/15 ring-1 ring-emerald-500/30 shadow-[0_0_10px_rgba(16,185,129,0.15)]' 
-                    : (isFav ? 'border-brand-500/50 bg-brand-500/5' : '')
-                }`}
+              <OddsButton
+                onClick={(e) => handleBetSelection(e, spreadPickStr, spreadOdds!, 'spread')}
+                isSelected={isPickInSlip('spread', spreadPickStr)}
+                isModelPick={isSpreadModelPick}
+                disabled={spreadOdds === undefined}
               >
-                <div className="flex flex-col items-center leading-none">
-                  <span className={`font-bold uppercase ${isPickedWinner ? 'text-emerald-300 font-black' : 'text-white'}`}>
-                    {spreadPoints! > 0 ? `+${spreadPoints}` : spreadPoints}
-                  </span>
-                  <span className="text-[10px] opacity-60">({spreadOdds! > 0 ? `+${spreadOdds}` : spreadOdds})</span>
-                </div>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    isSpreadModelPick && !isPickInSlip('spread', spreadPickStr) ? 'text-emerald-300' : ''
+                  }`}
+                >
+                  {formatSpread(spreadPoints)}
+                </span>
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
+                  {formatOdds(spreadOdds)}
+                </span>
               </OddsButton>
             </div>
 
-            {/* Total (Shared Column) */}
+            {/* Total */}
             <div className="w-[78px]">
-              <OddsButton 
-                onClick={(e) => handleBetSelection(e, `${totalType} ${totalPoints}`, totalOdds!, 'total')}
-                isSelected={isPickInSlip('total', `${totalType} ${totalPoints}`)}
-                className="h-11 text-xs"
+              <OddsButton
+                onClick={(e) => handleBetSelection(e, totalPickStr, totalOdds!, 'total')}
+                isSelected={isPickInSlip('total', totalPickStr)}
+                disabled={totalOdds === undefined}
               >
-                <div className="flex flex-col items-center leading-none">
-                  <span className="font-bold text-white uppercase">{totalType === 'Over' ? 'O' : 'U'} {totalPoints}</span>
-                  <span className="text-[10px] opacity-60">({totalOdds! > 0 ? `+${totalOdds}` : totalOdds})</span>
-                </div>
+                <span className="font-mono font-semibold tabular-nums">
+                  {totalType === 'Over' ? 'O' : 'U'} {totalPoints}
+                </span>
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
+                  {formatOdds(totalOdds)}
+                </span>
               </OddsButton>
             </div>
           </div>
@@ -316,86 +335,51 @@ export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGa
   };
 
   return (
-    <Card 
-      className={`group relative shadow-lg hover:shadow-brand-500/10 transition-all duration-300 cursor-pointer overflow-hidden border-slate-800 bg-slate-900/40 backdrop-blur-md flex flex-col ${isLive || isFinal ? 'min-h-[110px]' : 'min-h-[140px]'} hover:border-slate-700`}
+    <Card
+      className={`group relative transition-colors cursor-pointer overflow-hidden rounded-xl border border-slate-800/90 bg-slate-900/40 hover:bg-slate-900/70 hover:border-slate-700 flex flex-col ${
+        isLive || isFinal ? 'min-h-[104px]' : 'min-h-[144px]'
+      }`}
       onClick={() => onGameClick(game)}
     >
-      {/* Active Bet Indicator */}
-      {hasActiveBet && (
-        <div className="absolute top-1 right-1 z-20">
-          <Ticket className="h-3 w-3 text-brand-400 drop-shadow-[0_0_8px_rgba(34,197,94,0.5)]" />
-        </div>
-      )}
-
-       {/* Live Glow Effect */}
-       {isLive && (
-        <div className="absolute inset-0 bg-gradient-to-r from-rose-500/5 to-transparent pointer-events-none" />
-      )}
-
-      {/* Top Header */}
-      <div className="px-3 py-1 flex justify-between items-center bg-slate-950/40 border-b border-slate-800/50">
-        <div className="flex items-center gap-2">
-           <span className="text-[9px] font-black uppercase tracking-[0.2em] text-slate-500">
-             {getAbbreviatedLeague(game)}
-           </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {isLive && <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />}
-          <span className={`text-[9px] font-black uppercase tracking-wider ${isLive ? 'text-rose-500 animate-pulse' : 'text-slate-400'}`}>
+      {/* Minimal Card Header: Start Time + Quiet Model Pick Tag */}
+      <div className="px-3.5 py-2 flex justify-between items-center gap-2 border-b border-slate-800/60">
+        <div className="flex items-center gap-2 min-w-0">
+          {isLive && <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />}
+          <span
+            className={`text-[11px] font-medium tabular-nums truncate ${
+              isLive ? 'text-rose-400' : 'text-slate-400'
+            }`}
+          >
             {gameTimeOrStatus}
           </span>
-        </div>
-      </div>
-
-      {/* Model Pick Sub-Header (Only shown pre-game) */}
-      {canBet && (game.sport === 'NHL' || getAbbreviatedLeague(game) === 'NHL') ? (
-        <div className="px-3 py-1 flex items-center justify-between bg-slate-950/70 border-b border-slate-800/40 text-[10px]">
-          <div className="flex items-center gap-1.5 font-bold text-slate-400">
-            <Trophy className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-            <span className="text-slate-500 uppercase tracking-wider text-[9px]">Model & Props:</span>
-            <span className="text-amber-400 font-semibold text-[9px]">TBD (Coming Soon)</span>
-          </div>
-          <Badge className="text-[8px] font-black uppercase tracking-wider px-1.5 py-0 bg-slate-800/80 text-slate-400 border-slate-700">
-            TBD
-          </Badge>
-        </div>
-      ) : canBet && modelPick ? (
-        <div className="px-3 py-1 flex items-center justify-between bg-slate-950/70 border-b border-slate-800/40 text-[10px]">
-          <div className="flex items-center gap-1.5 font-bold text-slate-300">
-            <Trophy className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-            <span className="text-slate-400 uppercase tracking-wider text-[9px]">Model Spread Pick:</span>
-            <span className="text-emerald-400 font-extrabold">{modelPick.text}</span>
-          </div>
-          {game.modelPrediction?.betSignal && (
-            <Badge className={`text-[8px] font-black uppercase tracking-wider px-1.5 py-0 ${
-              game.modelPrediction.betSignal.includes('ELITE') ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' :
-              game.modelPrediction.betSignal.includes('STRONG') ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' :
-              game.modelPrediction.betSignal.includes('PLAYABLE') ? 'bg-slate-700 text-slate-200' :
-              'bg-slate-800 text-amber-400 border-amber-500/20'
-            }`}>
-              {game.modelPrediction.betSignal}
-            </Badge>
+          {hasActiveBet && (
+            <Ticket className="h-3 w-3 text-indigo-400 shrink-0" />
           )}
         </div>
-      ) : null}
 
-      <div className="p-3 flex flex-col gap-2">
-        {/* Column Labels */}
+        {canBet && modelPick && (
+          <span className="text-[11px] font-medium text-emerald-400/90 truncate shrink-0 tabular-nums">
+            Model Pick <span className="text-slate-600 mx-0.5">•</span> {modelPick.text}
+          </span>
+        )}
+      </div>
+
+      {/* Body */}
+      <div className="px-3.5 py-3 flex flex-col gap-2">
         {canBet && odds && (
-          <div className="flex w-full justify-end mb-[-12px]">
-             <div className="flex gap-2 text-[8px] font-black text-slate-600 uppercase tracking-tighter w-[240px] justify-around pr-2">
-                <span className="w-[68px] text-center">Moneyline</span>
-                <span className="w-[78px] text-center">Spread</span>
-                <span className="w-[78px] text-center">Total</span>
-             </div>
+          <div className="flex w-full justify-end pb-1">
+            <div className="flex gap-2 text-[10px] font-medium text-slate-500 uppercase tracking-wider">
+              <span className="w-[68px] text-center">ML</span>
+              <span className="w-[78px] text-center">Spread</span>
+              <span className="w-[78px] text-center">Total</span>
+            </div>
           </div>
         )}
 
         <div className="space-y-2">
-          <TeamRow 
-            team={game.awayTeam} 
-            score={liveScore?.away} 
-            isFav={isAwayFav}
+          <TeamRow
+            team={game.awayTeam}
+            score={liveScore?.away}
             mlOdds={odds?.moneyline?.away}
             spreadPoints={awaySpreadPoints}
             spreadOdds={odds?.spread?.away}
@@ -403,10 +387,9 @@ export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGa
             totalPoints={odds?.total?.points}
             totalOdds={odds?.total?.over}
           />
-          <TeamRow 
-            team={game.homeTeam} 
-            score={liveScore?.home} 
-            isFav={isHomeFav}
+          <TeamRow
+            team={game.homeTeam}
+            score={liveScore?.home}
             mlOdds={odds?.moneyline?.home}
             spreadPoints={homeSpreadPoints}
             spreadOdds={odds?.spread?.home}
@@ -416,15 +399,6 @@ export function GameCard({ game, onGameClick, hasActiveBet }: { game: Game, onGa
           />
         </div>
       </div>
-
-      {/* Live/Final Details */}
-      {(isLive || isFinal) && (
-        <div className="px-3 pb-2 flex justify-between items-center mt-auto border-t border-slate-800/30 pt-2">
-           <span className="text-[10px] font-bold text-slate-500 italic">
-             {game.statusDetail}
-           </span>
-        </div>
-      )}
     </Card>
   );
 }

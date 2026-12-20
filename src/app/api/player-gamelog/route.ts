@@ -2,23 +2,113 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 
+function getEspnSportPath(sport: string): string {
+  switch (sport) {
+    case 'NBA': return 'basketball/nba';
+    case 'NFL': return 'football/nfl';
+    case 'EPL': return 'soccer/eng.1';
+    case 'MLB': return 'baseball/mlb';
+    default: return 'basketball/nba';
+  }
+}
+
+function normName(s: string): string {
+  return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+}
+
+function toNum(v: any): number {
+  if (v === null || v === undefined || v === '-' || v === '') return 0;
+  const n = Number(String(v).split('-')[0]);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// In-memory cache to avoid hammering ESPN teams/rosters when resolving by playerName
+const ROSTER_CACHE = new Map<string, { expiresAt: number; map: Map<string, string> }>();
+const TEAMS_CACHE = new Map<string, { expiresAt: number; teams: Array<{ id: string; name: string }> }>();
+
+async function resolveAthleteIdByName(sportPath: string, playerName: string, matchup?: string): Promise<string | null> {
+  const targetNorm = normName(playerName);
+  if (!targetNorm) return null;
+
+  const now = Date.now();
+  let teamsEntry = TEAMS_CACHE.get(sportPath);
+  if (!teamsEntry || teamsEntry.expiresAt < now) {
+    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams?limit=100`, { next: { revalidate: 86400 } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rawTeams = data.sports?.[0]?.leagues?.[0]?.teams || [];
+    teamsEntry = {
+      expiresAt: now + 24 * 60 * 60 * 1000,
+      teams: rawTeams.map((t: any) => ({
+        id: String(t.team?.id || ''),
+        name: String(t.team?.displayName || ''),
+      })).filter((t: any) => t.id && t.name)
+    };
+    TEAMS_CACHE.set(sportPath, teamsEntry);
+  }
+
+  let candidateTeams = teamsEntry.teams;
+  if (matchup) {
+    const parts = matchup.split(/ @ | vs /i).map(p => normName(p));
+    const matched = teamsEntry.teams.filter(t => {
+      const tn = normName(t.name);
+      return parts.some(p => p && (tn.includes(p) || p.includes(tn)));
+    });
+    if (matched.length > 0) candidateTeams = matched;
+  }
+
+  for (const team of candidateTeams.slice(0, 6)) {
+    const cacheKey = `${sportPath}:${team.id}`;
+    let rosterEntry = ROSTER_CACHE.get(cacheKey);
+    if (!rosterEntry || rosterEntry.expiresAt < now) {
+      const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams/${team.id}/roster`, { next: { revalidate: 3600 } });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const rawAthletes = data.athletes || [];
+      const flat = rawAthletes.flatMap((entry: any) => Array.isArray(entry.items) ? entry.items : [entry]);
+      const map = new Map<string, string>();
+      for (const a of flat) {
+        if (a?.displayName && a?.id) {
+          map.set(normName(a.displayName), String(a.id));
+        }
+      }
+      rosterEntry = { expiresAt: now + 6 * 60 * 60 * 1000, map };
+      ROSTER_CACHE.set(cacheKey, rosterEntry);
+    }
+
+    const exact = rosterEntry.map.get(targetNorm);
+    if (exact) return exact;
+    for (const [nameKey, id] of rosterEntry.map.entries()) {
+      if (nameKey.includes(targetNorm) || targetNorm.includes(nameKey)) {
+        return id;
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
-    const athleteId = searchParams.get('athleteId');
+    let athleteId = searchParams.get('athleteId') || '';
+    const playerName = searchParams.get('playerName') || '';
+    const matchup = searchParams.get('matchup') || '';
     const sport = (searchParams.get('sport') || 'NBA').toUpperCase();
+    const sportPath = getEspnSportPath(sport);
 
-    if (!athleteId) {
-      return NextResponse.json({ error: 'athleteId is required' }, { status: 400 });
+    if (!athleteId && playerName) {
+      const resolved = await resolveAthleteIdByName(sportPath, playerName, matchup);
+      if (resolved) athleteId = resolved;
     }
 
-    const sportPath = sport === 'NBA' 
-      ? 'basketball/nba' 
-      : sport === 'NFL' 
-        ? 'football/nfl' 
-        : sport === 'MLB' 
-          ? 'baseball/mlb' 
-          : 'basketball/nba';
+    if (!athleteId) {
+      return NextResponse.json({
+        success: false,
+        games: [],
+        message: 'Could not match player to ESPN gamelog.'
+      }, { status: 200 });
+    }
 
     const url = `https://site.web.api.espn.com/apis/common/v3/sports/${sportPath}/athletes/${athleteId}/gamelog`;
     const res = await fetch(url, { next: { revalidate: 3600 } });
@@ -29,38 +119,82 @@ export async function GET(request: NextRequest) {
 
     const data = await res.json();
     const statNames: string[] = data.names || [];
-    const ptsIdx = statNames.indexOf('points');
-    const rebIdx = statNames.indexOf('totalRebounds');
-    const astIdx = statNames.indexOf('assists');
-    const stlIdx = statNames.indexOf('steals');
-    const blkIdx = statNames.indexOf('blocks');
-    const toIdx = statNames.indexOf('turnovers');
-    const threesIdx = statNames.findIndex(n => n.includes('threePointFieldGoalsMade'));
-
-    // Return up to 10 most recent games so frontend can toggle 5 vs 10 games
     const recent = data.seasonTypes?.[0]?.categories?.[0]?.events?.slice(0, 10) || [];
-    
+
+    const idx = (name: string) => statNames.indexOf(name);
+
     const games = recent.map((e: any) => {
       const ev = data.events?.[e.eventId] || {};
       const opp = ev.opponent?.abbreviation || 'OPP';
-      const date = ev.gameDate 
-        ? new Date(ev.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) 
+      const date = ev.gameDate
+        ? new Date(ev.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
         : '';
       const stats = e.stats || [];
-
-      const points = Number(stats[ptsIdx]) || 0;
-      const rebounds = Number(stats[rebIdx]) || 0;
-      const assists = Number(stats[astIdx]) || 0;
-      const steals = Number(stats[stlIdx]) || 0;
-      const blocks = Number(stats[blkIdx]) || 0;
-      const turnovers = Number(stats[toIdx]) || 0;
-      const threes = Number(stats[threesIdx]?.split('-')?.[0]) || 0;
-
-      return {
+      const base = {
         date,
         opponent: (ev.atVs === 'vs' ? 'vs ' : '@ ') + opp,
         result: ev.gameResult || '',
         score: ev.score || '',
+      };
+
+      if (sport === 'NFL') {
+        const passYds = toNum(stats[idx('passingYards')]);
+        const passTds = toNum(stats[idx('passingTouchdowns')]);
+        const rushYds = toNum(stats[idx('rushingYards')]);
+        const rushTds = toNum(stats[idx('rushingTouchdowns')]);
+        const recYds = toNum(stats[idx('receivingYards')]);
+        const recTds = toNum(stats[idx('receivingTouchdowns')]);
+        const receptions = toNum(stats[idx('receptions')]);
+        const anytimeTd = rushTds + recTds;
+
+        return {
+          ...base,
+          pass_yds: passYds,
+          pass_tds: passTds,
+          rush_yds: rushYds,
+          rush_tds: rushTds,
+          reception_yds: recYds,
+          receiving_tds: recTds,
+          receptions,
+          anytime_td: anytimeTd,
+        };
+      }
+
+      if (sport === 'EPL') {
+        const goals = toNum(stats[idx('totalGoals')]);
+        const assists = toNum(stats[idx('goalAssists')]);
+        const shots = toNum(stats[idx('totalShots')]);
+        const shotsOnTarget = toNum(stats[idx('shotsOnTarget')]);
+
+        return {
+          ...base,
+          goal_scorer_anytime: goals,
+          goals,
+          assists,
+          shots,
+          shots_on_target: shotsOnTarget,
+        };
+      }
+
+      // Default: NBA
+      const ptsIdx = idx('points');
+      const rebIdx = idx('totalRebounds');
+      const astIdx = idx('assists');
+      const stlIdx = idx('steals');
+      const blkIdx = idx('blocks');
+      const toIdx = idx('turnovers');
+      const threesIdx = statNames.findIndex(n => n.includes('threePointFieldGoalsMade'));
+
+      const points = toNum(stats[ptsIdx]);
+      const rebounds = toNum(stats[rebIdx]);
+      const assists = toNum(stats[astIdx]);
+      const steals = toNum(stats[stlIdx]);
+      const blocks = toNum(stats[blkIdx]);
+      const turnovers = toNum(stats[toIdx]);
+      const threes = toNum(stats[threesIdx]);
+
+      return {
+        ...base,
         points,
         rebounds,
         assists,
@@ -79,7 +213,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       athleteId,
-      games: games.reverse() // Chronological order (oldest to newest) for a natural left-to-right bar chart
+      sport,
+      games: games.reverse() // Chronological order (oldest to newest) for left-to-right trend chart
     });
   } catch (error: any) {
     console.error('Error fetching athlete gamelog:', error);

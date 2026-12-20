@@ -417,10 +417,11 @@ async function findMarketSpreadFromDailyGames(home: string, away: string): Promi
   const awayNorm = norm(away);
 
   try {
-    const docs = await getRestCollectionDocs('daily_games', 80);
+    const docs = await getRestCollectionDocs('daily_games', 3000);
     for (const d of docs) {
       const dHome = norm(d.homeTeam || '');
       const dAway = norm(d.awayTeam || '');
+      if (!dHome || !dAway) continue;
       const match = (dHome.includes(homeNorm) || homeNorm.includes(dHome)) &&
                     (dAway.includes(awayNorm) || awayNorm.includes(dAway));
       if (match && d.bookmakerOdds && d.bookmakerOdds.length > 0) {

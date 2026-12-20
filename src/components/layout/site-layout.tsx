@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 import { useUser, useFirestore, useDoc, useMemoFirebase, useAuth } from '@/firebase';
 import { useAppMode } from '@/context/AppModeContext';
+import { OddsFormatToggle } from '@/context/OddsFormatContext';
 import { isUserAdmin } from '@/lib/admin';
 import { signOut } from 'firebase/auth';
 import { doc } from 'firebase/firestore';
@@ -439,7 +440,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
               </Suspense>
             </nav>
 
-            {/* ── User controls ── */}
+              {/* ── User controls ── */}
             <div className="flex-shrink-0 flex items-center gap-3 ml-auto pl-3 bg-slate-950 z-20">
               {/* ── Real Money Mode Toggle Switch (Brought Back in a Sleek Pill) ── */}
               <div
@@ -563,6 +564,14 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                           </span>
                         </Link>
                       </DropdownMenuItem>
+
+                      <DropdownMenuSeparator className="bg-slate-800/80" />
+
+                      {/* Odds Format */}
+                      <div className="px-2.5 py-2 flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-400">Odds</span>
+                        <OddsFormatToggle />
+                      </div>
 
                       <DropdownMenuSeparator className="bg-slate-800/80" />
 

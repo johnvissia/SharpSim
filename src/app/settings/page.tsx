@@ -10,6 +10,7 @@ import { signOut } from 'firebase/auth';
 import { useToast } from '@/hooks/use-toast';
 import { ManagePlanModal } from '@/components/dashboard/ManagePlanModal';
 import { useAppMode } from '@/context/AppModeContext';
+import { OddsFormatToggle } from '@/context/OddsFormatContext';
 
 const AVAILABLE_LEAGUES = [
     { id: 'EPL', name: 'English Premier League', sport: 'Soccer', badge: '⚽ EPL' },
@@ -418,6 +419,18 @@ export default function SettingsPage() {
                         >
                             <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${isRealMoneyMode ? 'translate-x-6' : 'translate-x-1'}`} />
                         </button>
+                    </div>
+
+                    {/* Odds Format */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-b border-slate-800/50">
+                        <div>
+                            <p className="text-white font-semibold flex items-center gap-2">
+                                <DollarSign className="w-4 h-4 text-indigo-400" />
+                                Odds Format
+                            </p>
+                            <p className="text-sm text-slate-400">Choose how odds display across Dashboard, Player Props, and Bet Slip.</p>
+                        </div>
+                        <OddsFormatToggle />
                     </div>
 
                     {/* Notifications Toggle */}

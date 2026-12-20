@@ -1,120 +1,1493 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Loader2, AlertCircle, TrendingUp, Users, Target } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { PlayerPropCard } from '@/components/props/PlayerPropCard';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import {
+  Loader2,
+  AlertCircle,
+  Search,
+  ArrowLeft,
+  RefreshCw,
+  X,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Check,
+  BarChart3,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useCollection, useMemoFirebase, useFirestore } from '@/firebase';
+import { collection, query, where, orderBy } from 'firebase/firestore';
+import { useBetSlip } from '@/context/BetSlipContext';
+import { useOddsFormat } from '@/context/OddsFormatContext';
+import { useToast } from '@/hooks/use-toast';
+import { fetchAllTeamLogos } from '@/lib/espn';
+import type { DailyGame } from '@/lib/types';
+import {
+  type ActivePropSport,
+  SPORT_KEY_TO_ACTIVE_SPORT,
+  isOneSidedMarket,
+  americanToImpliedProb,
+  normalizePlayerName,
+  normalizeMarketKey,
+  getMarketMeta,
+  getMarketPriority,
+  selectCleanAltMilestones,
+} from '@/lib/prop-utils';
 
-export default function PlayerPropsPage() {
-  const [predictions, setPredictions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+interface GameTile {
+  id: string;
+  sport: ActivePropSport;
+  sportKey: string;
+  homeTeam: string;
+  awayTeam: string;
+  commenceTime: string;
+}
 
-  useEffect(() => {
-    fetchPredictions();
-  }, []);
+interface LoadedProp {
+  id: string;
+  playerId: string;
+  playerName: string;
+  market: string;
+  marketKey?: string;
+  line: number;
+  overOdds: number;
+  underOdds: number | null;
+  isAlt?: boolean;
+}
 
-  const fetchPredictions = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/predict-props');
-      if (!res.ok) throw new Error('Failed to fetch prop predictions');
-      const data = await res.json();
-      setPredictions(data);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+interface PlayerMeta {
+  jersey?: string;
+  position?: string;
+  athleteId?: string;
+  teamAbbr?: string;
+  teamColor?: string;
+  teamAltColor?: string;
+  teamLogo?: string | null;
+}
+
+interface EspnTeamInfo {
+  id: string;
+  name: string;
+  abbr: string;
+  color?: string;
+  altColor?: string;
+  logo?: string;
+}
+
+// Reliable team color fallback map (primary, secondary) if ESPN omits hex colors (common for some EPL clubs)
+const FALLBACK_TEAM_COLORS: Record<string, [string, string]> = {
+  arsenal: ['EF0107', 'FFFFFF'],
+  astonvilla: ['670E36', '95BFE5'],
+  bournemouth: ['DA291C', '000000'],
+  brentford: ['E30613', 'FFFFFF'],
+  brighton: ['0057B8', 'FFFFFF'],
+  chelsea: ['034694', 'FFFFFF'],
+  crystalpalace: ['1B458F', 'C4122E'],
+  everton: ['003399', 'FFFFFF'],
+  fulham: ['111111', 'FFFFFF'],
+  ipswich: ['0044A9', 'FFFFFF'],
+  leeds: ['FFFFFF', '1D428A'],
+  liverpool: ['C8102E', 'F6EB61'],
+  manchestercity: ['6CABDD', '1C2C5B'],
+  manchesterunited: ['DA291C', 'FBE122'],
+  newcastle: ['241F20', 'FFFFFF'],
+  nottingham: ['DD0000', 'FFFFFF'],
+  sunderland: ['EB172B', 'FFFFFF'],
+  tottenham: ['132257', 'FFFFFF'],
+  westham: ['7A263A', '1BB1E7'],
+  wolverhampton: ['FDB913', '231F20'],
+  // Common NFL/NBA accents
+  chiefs: ['E31837', 'FFB81C'],
+  eagles: ['004C54', 'A5ACAF'],
+  bills: ['00338D', 'C60C30'],
+  ravens: ['241773', '9E7C0C'],
+  giants: ['0B2265', 'A71930'],
+  browns: ['311D00', 'FF3C00'],
+  cowboys: ['003594', '869397'],
+  celtics: ['007A33', 'BA9653'],
+  lakers: ['552583', 'FDB927'],
+};
+
+function resolveTeamColors(teamName: string, primary?: string, secondary?: string): [string, string] {
+  const validHex = (h?: string) => {
+    const clean = (h || '').replace('#', '');
+    return /^[0-9a-fA-F]{6}$/.test(clean) ? clean : '';
   };
+  const p = validHex(primary);
+  const s = validHex(secondary);
+  if (p) return [p, s || 'FFFFFF'];
 
-  if (loading) {
+  const norm = normalizeLogoKey(teamName);
+  for (const [key, pair] of Object.entries(FALLBACK_TEAM_COLORS)) {
+    if (norm.includes(key)) return pair;
+  }
+  return ['3b4252', 'cbd5e1'];
+}
+
+interface LadderTile {
+  id: string;
+  label: string;
+  odds: number;
+  line: number;
+  side: 'over' | 'under';
+  pickString: string;
+  marketId: string;
+  isAlt: boolean;
+}
+
+interface GroupedPlayerRow {
+  playerId: string;
+  playerName: string;
+  primaryLine: number;
+  primaryImpliedProb: number;
+  tiles: LadderTile[];
+}
+
+const LEAGUE_ORDER: ActivePropSport[] = ['EPL', 'NFL', 'NBA'];
+
+const GAMELOG_CACHE = new Map<string, any[]>();
+const ROSTER_CACHE = new Map<string, Record<string, PlayerMeta>>();
+const TEAMS_CACHE = new Map<string, EspnTeamInfo[]>();
+
+function getEspnSportPath(sport: ActivePropSport): string {
+  if (sport === 'NFL') return 'football/nfl';
+  if (sport === 'EPL') return 'soccer/eng.1';
+  return 'basketball/nba';
+}
+
+function normalizeLogoKey(name: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function stripNameSuffix(norm: string): string {
+  return norm.replace(/(jr|sr|ii|iii|iv|v)$/, '');
+}
+
+function findTeamLogo(teamName: string, logoIndex: Map<string, string>): string | null {
+  const norm = normalizeLogoKey(teamName);
+  if (!norm) return null;
+  const exact = logoIndex.get(norm);
+  if (exact) return exact;
+  for (const [k, url] of logoIndex.entries()) {
+    if (k.includes(norm) || norm.includes(k)) return url;
+  }
+  const tokens = teamName.toLowerCase().replace(/&/g, '').split(/\s+/).filter(t => t.length > 3);
+  if (tokens.length > 0) {
+    for (const [k, url] of logoIndex.entries()) {
+      if (tokens.every(tok => k.includes(tok))) return url;
+    }
+    const lastToken = tokens[tokens.length - 1];
+    for (const [k, url] of logoIndex.entries()) {
+      if (k.includes(lastToken)) return url;
+    }
+  }
+  return null;
+}
+
+function formatStartTime(iso: string): { time: string; dayLabel: string | null } {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return { time: '', dayLabel: null };
+  const now = new Date();
+  const isToday = d.toDateString() === now.toDateString();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow = d.toDateString() === tomorrow.toDateString();
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  if (isToday) return { time, dayLabel: null };
+  if (isTomorrow) return { time, dayLabel: 'Tomorrow' };
+  return {
+    time,
+    dayLabel: d.toLocaleDateString('en-US', { weekday: 'short' }),
+  };
+}
+
+function formatCompactDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-US', {
+    weekday: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function getOneSidedLabel(sport: ActivePropSport): string {
+  if (sport === 'NFL') return '1+ TD';
+  if (sport === 'EPL') return 'Goal';
+  return '1+';
+}
+
+function formatMilestone(line: number): string {
+  const threshold = Number.isInteger(line) ? line : Math.ceil(line);
+  return `${threshold}+`;
+}
+
+function getTrendStatValue(game: any, marketKey: string): number {
+  const m = normalizeMarketKey(marketKey).replace(/[^a-z_]/g, '');
+  if (m in game && typeof game[m] === 'number') return game[m];
+  if (m.includes('pass') && m.includes('td')) return game.pass_tds ?? 0;
+  if (m.includes('pass') && m.includes('yd')) return game.pass_yds ?? 0;
+  if (m.includes('rush') && m.includes('yd')) return game.rush_yds ?? 0;
+  if (m.includes('reception') && m.includes('yd')) return game.reception_yds ?? 0;
+  if (m.includes('receptions')) return game.receptions ?? 0;
+  if (m.includes('anytime') && m.includes('td')) return game.anytime_td ?? 0;
+  if (m.includes('goal')) return game.goal_scorer_anytime ?? game.goals ?? 0;
+  if (m.includes('shots_on_target') || (m.includes('shot') && m.includes('target'))) return game.shots_on_target ?? 0;
+  if (m.includes('shot')) return game.shots ?? 0;
+  if (m.includes('point') && m.includes('rebound') && m.includes('assist')) return game.points_rebounds_assists ?? 0;
+  if (m.includes('point')) return game.points ?? 0;
+  if (m.includes('rebound')) return game.rebounds ?? 0;
+  if (m.includes('assist')) return game.assists ?? 0;
+  if (m.includes('three')) return game.threes ?? 0;
+  return 0;
+}
+
+function TeamLogoImg({ src, name, size = 'md' }: { src: string | null; name: string; size?: 'xs' | 'sm' | 'md' }) {
+  const [failed, setFailed] = useState(false);
+  const dim = size === 'xs' ? 'w-3.5 h-3.5' : size === 'sm' ? 'w-5 h-5' : 'w-6 h-6';
+  const initials = (name || '?')
+    .split(/\s+/)
+    .map(w => w[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  if (!src || failed) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
-        <Loader2 className="w-12 h-12 text-indigo-500 animate-spin" />
-        <p className="text-slate-400 font-medium animate-pulse text-sm uppercase tracking-widest">
-          Loading Player Props...
-        </p>
+      <div className={`${dim} rounded-full bg-slate-800 flex items-center justify-center text-[7px] font-bold text-slate-400 shrink-0`}>
+        {initials}
       </div>
     );
   }
 
-  const actionableProps = predictions.filter(p => Math.abs(p.edge) > 0);
+  return (
+    <img
+      src={src}
+      alt={name}
+      className={`${dim} object-contain shrink-0`}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/**
+ * Clean FanDuel-style jersey SVG avatar with team primary + secondary trim colors,
+ * player jersey number (when available), and overlapping miniature team logo badge.
+ */
+function JerseyBadge({ meta, fallbackLogo }: { meta?: PlayerMeta; fallbackLogo?: string | null }) {
+  const [logoFailed, setLogoFailed] = useState(false);
+  const rawPrimary = (meta?.teamColor || '').replace('#', '');
+  const rawAlt = (meta?.teamAltColor || '').replace('#', '');
+  const jerseyFill = /^[0-9a-fA-F]{6}$/.test(rawPrimary) ? `#${rawPrimary}` : '#334155';
+  const trimColor = /^[0-9a-fA-F]{6}$/.test(rawAlt) ? `#${rawAlt}` : 'rgba(255,255,255,0.45)';
+  const isLightFill =
+    jerseyFill.toLowerCase() === '#ffffff' ||
+    jerseyFill.toLowerCase() === '#f6eb61' ||
+    jerseyFill.toLowerCase() === '#fdb913';
+  const numColor = isLightFill ? '#0f172a' : '#ffffff';
+  const badgeLogo = meta?.teamLogo || fallbackLogo || null;
+  const jerseyNum = meta?.jersey ? String(meta.jersey).slice(0, 2) : '';
 
   return (
-    <div className="container mx-auto p-4 md:p-8 space-y-8">
-      <header className="flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <Target className="h-10 w-10 text-indigo-500" />
-          <h1 className="text-4xl font-black tracking-tighter text-white uppercase italic">
-            Prop Insights 
-          </h1>
-        </div>
-        <p className="text-slate-400 max-w-2xl font-medium">
-          Player props with historical performance charts and edge calculations.
-        </p>
-      </header>
-      
-      {/* Metrics Row */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-4 flex flex-col justify-between">
-              <div className="flex justify-between items-start mb-2">
-                  <Users className="w-4 h-4 text-indigo-400" />
-              </div>
-              <div>
-                  <h3 className="text-xl font-black text-white">{predictions.length}</h3>
-                  <p className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Players Analyzed</p>
-              </div>
-          </div>
-          <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-4 flex flex-col justify-between">
-              <div className="flex justify-between items-start mb-2">
-                  <TrendingUp className="w-4 h-4 text-green-400" />
-              </div>
-              <div>
-                  <h3 className="text-xl font-black text-white">{actionableProps.length}</h3>
-                  <p className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">With Edge</p>
-              </div>
-          </div>
+    <div className="relative w-10 h-10 shrink-0 flex items-center justify-center">
+      <div
+        style={{ backgroundColor: `${jerseyFill}1f`, borderColor: `${jerseyFill}66` }}
+        className="w-10 h-10 rounded-full border flex items-center justify-center overflow-hidden"
+      >
+        <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
+          <path
+            d="M11 6 L14.5 6 C15.2 8.2 16.4 9.2 18 9.2 C19.6 9.2 20.8 8.2 21.5 6 L25 6 L31 11.5 L27.2 15.5 L25 13.8 L25 30 L11 30 L11 13.8 L8.8 15.5 L5 11.5 Z"
+            fill={jerseyFill}
+            stroke={trimColor}
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M14.5 6 C15.2 8.2 16.4 9.2 18 9.2 C19.6 9.2 20.8 8.2 21.5 6"
+            fill="none"
+            stroke={trimColor}
+            strokeWidth="1.4"
+          />
+          {jerseyNum ? (
+            <text
+              x="18"
+              y="22.8"
+              textAnchor="middle"
+              fill={numColor}
+              fontSize="10.5"
+              fontWeight="800"
+              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+            >
+              {jerseyNum}
+            </text>
+          ) : null}
+        </svg>
       </div>
 
-      {error && (
-        <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-xl flex items-center gap-3 text-red-400">
-          <AlertCircle className="w-5 h-5" />
-          <p className="text-sm font-medium">{error}</p>
+      {badgeLogo && !logoFailed && (
+        <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0f121b] ring-1 ring-slate-700/90 flex items-center justify-center overflow-hidden p-[1px]">
+          <img
+            src={badgeLogo}
+            alt=""
+            className="w-full h-full object-contain"
+            loading="lazy"
+            onError={() => setLogoFailed(true)}
+          />
         </div>
       )}
+    </div>
+  );
+}
 
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-black text-white uppercase italic tracking-tight">Active Opportunities</h2>
+/**
+ * Scrollable horizontal odds strip with hidden native scrollbars,
+ * subtle left/right fade masks, and smooth hover chevron scroll buttons.
+ */
+function HorizontalOddsStrip({ children }: { children: React.ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const checkScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    checkScroll();
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(checkScroll);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [checkScroll, children]);
+
+  const scrollBy = (delta: number) => {
+    scrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  return (
+    <div className="relative flex-1 min-w-0 group/strip">
+      {canLeft && (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#0f121b] via-[#0f121b]/80 to-transparent z-10" />
+          <button
+            type="button"
+            aria-label="Scroll odds left"
+            onClick={() => scrollBy(-280)}
+            className="hidden sm:flex items-center justify-center absolute left-1 top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-slate-900/95 border border-slate-700 text-slate-200 hover:bg-indigo-600 hover:border-indigo-500 shadow-lg opacity-0 group-hover/strip:opacity-100 transition-opacity"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </>
+      )}
+
+      <div
+        ref={scrollRef}
+        onScroll={checkScroll}
+        className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <div className="flex items-center gap-2 sm:justify-end min-w-max py-0.5">
+          {children}
+        </div>
+      </div>
+
+      {canRight && (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#0f121b] via-[#0f121b]/80 to-transparent z-10" />
+          <button
+            type="button"
+            aria-label="Scroll odds right"
+            onClick={() => scrollBy(280)}
+            className="hidden sm:flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-slate-900/95 border border-slate-700 text-slate-200 hover:bg-indigo-600 hover:border-indigo-500 shadow-lg opacity-0 group-hover/strip:opacity-100 transition-opacity"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function PlayerTrendPanel({
+  athleteId,
+  playerName,
+  matchup,
+  sport,
+  marketKey,
+  line,
+}: {
+  athleteId?: string;
+  playerName: string;
+  matchup: string;
+  sport: ActivePropSport;
+  marketKey: string;
+  line: number;
+}) {
+  const cacheKey = `${sport}:${athleteId || normalizePlayerName(playerName)}`;
+  const [games, setGames] = useState<any[]>(() => GAMELOG_CACHE.get(cacheKey) || []);
+  const [loading, setLoading] = useState<boolean>(() => !GAMELOG_CACHE.has(cacheKey));
+  const [gameCount, setGameCount] = useState<5 | 10>(10);
+
+  useEffect(() => {
+    if (GAMELOG_CACHE.has(cacheKey)) {
+      setGames(GAMELOG_CACHE.get(cacheKey)!);
+      setLoading(false);
+      return;
+    }
+
+    let isMounted = true;
+    setLoading(true);
+    const params = new URLSearchParams({ sport, playerName, matchup });
+    if (athleteId) params.set('athleteId', athleteId);
+
+    fetch(`/api/player-gamelog?${params.toString()}`)
+      .then(r => r.json())
+      .then(data => {
+        if (isMounted && data.success && Array.isArray(data.games)) {
+          GAMELOG_CACHE.set(cacheKey, data.games);
+          setGames(data.games);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (isMounted) setLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [cacheKey, sport, athleteId, playerName, matchup]);
+
+  if (loading) {
+    return (
+      <div className="bg-[#0b0e17] px-5 py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
+        <span>Loading game logs...</span>
+      </div>
+    );
+  }
+
+  if (games.length === 0) {
+    return (
+      <div className="bg-[#0b0e17] px-5 py-5 text-center text-xs text-slate-500">
+        No recent ESPN game log found for {playerName}.
+      </div>
+    );
+  }
+
+  const displayed = games.slice(-gameCount);
+  const values = displayed.map(g => getTrendStatValue(g, marketKey));
+  const maxVal = Math.max(...values, line, 1) * 1.18;
+  const lineBottomPct = Math.min(Math.max((line / maxVal) * 100, 4), 92);
+  const overCount = values.filter(v => v > line).length;
+  const hitPct = displayed.length > 0 ? Math.round((overCount / displayed.length) * 100) : 0;
+  const avgVal = values.length > 0 ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(1) : '0.0';
+
+  return (
+    <div className="bg-[#0b0e17] px-4 sm:px-6 pt-3 pb-4 space-y-3">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-4 text-xs">
+          <span className="text-slate-400">Last {displayed.length}</span>
+          <span className="text-slate-400">
+            Avg <span className="font-mono font-semibold text-white tabular-nums ml-0.5">{avgVal}</span>
+          </span>
+          <span className="text-slate-400">
+            Line <span className="font-mono font-semibold text-white tabular-nums ml-0.5">{line}</span>
+          </span>
+          <span className="text-slate-400">
+            Hit{' '}
+            <span className={`font-mono font-semibold tabular-nums ml-0.5 ${hitPct >= 50 ? 'text-emerald-400/90' : 'text-rose-400/90'}`}>
+              {overCount}/{displayed.length} ({hitPct}%)
+            </span>
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-          {actionableProps.map((prop) => (
-            <PlayerPropCard key={prop.id} prop={prop} />
+        <div className="flex items-center gap-1">
+          {([5, 10] as const).map(n => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setGameCount(n)}
+              className={`text-[11px] font-medium px-2.5 py-1 rounded-md transition-colors tabular-nums ${
+                gameCount === n ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              {n}G
+            </button>
           ))}
         </div>
+      </div>
 
-        {predictions.length === 0 && !loading && (
-          <div className="bg-slate-900/30 border border-dashed border-slate-800 rounded-2xl p-12 flex flex-col items-center gap-4 text-center">
-            <AlertCircle className="w-10 h-10 text-slate-700" />
-            <div>
-              <h3 className="text-slate-400 font-bold uppercase italic">No Active Games</h3>
-              <p className="text-sm text-slate-600">There are no props available, or all games have already started.</p>
-            </div>
+      <div className="pt-1">
+        <div className="relative h-28 flex items-end justify-around gap-1.5 sm:gap-2.5 border-b border-slate-800/80">
+          <div
+            className="absolute left-0 right-0 border-t border-dashed border-slate-400/50 pointer-events-none z-10 flex items-center justify-end"
+            style={{ bottom: `${lineBottomPct}%` }}
+          >
+            <span className="text-[10px] font-mono text-slate-300 bg-[#0b0e17] pl-1.5 -translate-y-1/2 tabular-nums">
+              {line}
+            </span>
           </div>
-        )}
 
-        {predictions.length > 0 && actionableProps.length === 0 && !loading && (
-          <div className="bg-slate-900/30 border border-dashed border-slate-800 rounded-2xl p-12 flex flex-col items-center gap-4 text-center">
-            <Target className="w-10 h-10 text-slate-700" />
-            <div>
-              <h3 className="text-slate-400 font-bold uppercase italic">No Actionable Props</h3>
-              <p className="text-sm text-slate-600">No edges found against the market currently.</p>
+          {displayed.map((g, idx) => {
+            const val = values[idx];
+            const isOver = val > line;
+            const isPush = val === line;
+            const heightPct = val === 0 ? 0 : Math.max((val / maxVal) * 100, 5);
+
+            return (
+              <div key={idx} className="flex-1 flex flex-col items-center justify-end h-full relative z-20">
+                {val > 0 ? (
+                  <div
+                    style={{ height: `${heightPct}%` }}
+                    className={`w-full ${gameCount === 10 ? 'max-w-[28px]' : 'max-w-[44px]'} rounded-t-[3px] transition-all ${
+                      isOver ? 'bg-emerald-500/70' : isPush ? 'bg-slate-500/70' : 'bg-rose-500/60'
+                    }`}
+                  />
+                ) : (
+                  <div className="w-full max-w-[28px] h-[2px] bg-rose-500/45 rounded-full" />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex items-start justify-around gap-1.5 sm:gap-2.5 pt-2">
+          {displayed.map((g, idx) => {
+            const val = values[idx];
+            const isOver = val > line;
+            const isPush = val === line;
+
+            return (
+              <div key={idx} className="flex-1 flex flex-col items-center min-w-0">
+                <span
+                  className={`text-[11px] font-mono font-semibold tabular-nums leading-tight ${
+                    isOver ? 'text-emerald-400/90' : isPush ? 'text-slate-300' : 'text-rose-400/85'
+                  }`}
+                >
+                  {val}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate max-w-full mt-0.5">
+                  {g.opponent}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function PlayerPropsPage() {
+  const firestore = useFirestore();
+  const { toast } = useToast();
+  const { addPick, picks } = useBetSlip();
+  const { formatOdds } = useOddsFormat();
+
+  const [selectedSport, setSelectedSport] = useState<'ALL' | ActivePropSport>('ALL');
+  const [teamSearch, setTeamSearch] = useState('');
+  const [selectedGame, setSelectedGame] = useState<GameTile | null>(null);
+  const [loadedProps, setLoadedProps] = useState<LoadedProp[]>([]);
+  const [propsLoading, setPropsLoading] = useState(false);
+  const [propsError, setPropsError] = useState<string | null>(null);
+  const [propsSource, setPropsSource] = useState<'cache' | 'live' | null>(null);
+  const [activeMarketFilter, setActiveMarketFilter] = useState<string>('ALL');
+  const [collapsedMarkets, setCollapsedMarkets] = useState<Record<string, boolean>>({});
+  const [playerSearch, setPlayerSearch] = useState('');
+  const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
+  const [rosterMap, setRosterMap] = useState<Record<string, PlayerMeta>>({});
+  const [logoIndex, setLogoIndex] = useState<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    fetchAllTeamLogos()
+      .then(logosMap => {
+        const idx = new Map<string, string>();
+        for (const [name, url] of Object.entries(logosMap || {})) {
+          if (url) idx.set(normalizeLogoKey(name), url);
+        }
+        setLogoIndex(idx);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Strictly limit to games within the next 2 days (48 hours)
+  const { minIso, maxIso } = useMemo(() => {
+    const now = Date.now();
+    return {
+      minIso: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+      maxIso: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+    };
+  }, []);
+
+  const upcomingGamesQuery = useMemoFirebase(() => {
+    if (!firestore) return null;
+    return query(
+      collection(firestore, 'daily_games'),
+      where('commenceTime', '>=', minIso),
+      where('commenceTime', '<=', maxIso),
+      orderBy('commenceTime')
+    );
+  }, [firestore, minIso, maxIso]);
+
+  const { data: rawDailyGames, isLoading: gamesLoading } = useCollection<DailyGame>(upcomingGamesQuery);
+
+  const gameTiles = useMemo<GameTile[]>(() => {
+    if (!rawDailyGames) return [];
+    const seen = new Set<string>();
+    const out: GameTile[] = [];
+
+    for (const dg of rawDailyGames) {
+      const sport = SPORT_KEY_TO_ACTIVE_SPORT[dg.sportKey];
+      if (!sport) continue;
+      if (!dg.homeTeam || !dg.awayTeam || !dg.commenceTime) continue;
+
+      const dayKey = dg.commenceTime.slice(0, 10);
+      const dedupeKey = `${sport}_${normalizePlayerName(dg.awayTeam)}_${normalizePlayerName(dg.homeTeam)}_${dayKey}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      out.push({
+        id: dg.id,
+        sport,
+        sportKey: dg.sportKey,
+        homeTeam: dg.homeTeam,
+        awayTeam: dg.awayTeam,
+        commenceTime: dg.commenceTime,
+      });
+    }
+
+    return out;
+  }, [rawDailyGames]);
+
+  const filteredTiles = useMemo(() => {
+    const q = teamSearch.trim().toLowerCase();
+    return gameTiles.filter(g => {
+      if (selectedSport !== 'ALL' && g.sport !== selectedSport) return false;
+      if (q) {
+        return g.homeTeam.toLowerCase().includes(q) || g.awayTeam.toLowerCase().includes(q);
+      }
+      return true;
+    });
+  }, [gameTiles, selectedSport, teamSearch]);
+
+  const groupedLeagues = useMemo(() => {
+    const groups: Array<{ sport: ActivePropSport; games: GameTile[] }> = [];
+    const order = selectedSport === 'ALL' ? LEAGUE_ORDER : [selectedSport];
+    for (const league of order) {
+      const games = filteredTiles.filter(g => g.sport === league);
+      if (games.length > 0) {
+        groups.push({ sport: league, games });
+      }
+    }
+    return groups;
+  }, [filteredTiles, selectedSport]);
+
+  const allGroupedForSwitcher = useMemo(() => {
+    const groups: Array<{ sport: ActivePropSport; games: GameTile[] }> = [];
+    for (const league of LEAGUE_ORDER) {
+      const games = gameTiles.filter(g => g.sport === league);
+      if (games.length > 0) {
+        groups.push({ sport: league, games });
+      }
+    }
+    return groups;
+  }, [gameTiles]);
+
+  const loadRostersForGame = useCallback(
+    async (game: GameTile) => {
+      const sportPath = getEspnSportPath(game.sport);
+      try {
+        let teams = TEAMS_CACHE.get(sportPath);
+        if (!teams) {
+          const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams?limit=100`);
+          if (res.ok) {
+            const data = await res.json();
+            const rawTeams = data.sports?.[0]?.leagues?.[0]?.teams || [];
+            teams = rawTeams
+              .map((t: any) => {
+                const name = String(t.team?.displayName || '');
+                const [primaryColor, altColor] = resolveTeamColors(
+                  name,
+                  t.team?.color ? String(t.team.color) : undefined,
+                  t.team?.alternateColor ? String(t.team.alternateColor) : undefined
+                );
+                return {
+                  id: String(t.team?.id || ''),
+                  name,
+                  abbr: String(t.team?.abbreviation || ''),
+                  color: primaryColor,
+                  altColor,
+                  logo: t.team?.logos?.[0]?.href || undefined,
+                };
+              })
+              .filter((t: EspnTeamInfo) => t.id && t.name);
+            TEAMS_CACHE.set(sportPath, teams!);
+          }
+        }
+        if (!teams) return;
+
+        const homeNorm = normalizeLogoKey(game.homeTeam);
+        const awayNorm = normalizeLogoKey(game.awayTeam);
+        const matchedTeams = teams.filter(t => {
+          const tn = normalizeLogoKey(t.name);
+          return tn.includes(homeNorm) || homeNorm.includes(tn) || tn.includes(awayNorm) || awayNorm.includes(tn);
+        });
+
+        const merged: Record<string, PlayerMeta> = {};
+        await Promise.allSettled(
+          matchedTeams.map(async team => {
+            const ck = `${sportPath}:${team.id}`;
+            if (ROSTER_CACHE.has(ck)) {
+              Object.assign(merged, ROSTER_CACHE.get(ck)!);
+              return;
+            }
+            const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams/${team.id}/roster`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const rawAthletes = data.athletes || [];
+            const flat = rawAthletes.flatMap((entry: any) => (Array.isArray(entry.items) ? entry.items : [entry]));
+            const map: Record<string, PlayerMeta> = {};
+            const teamLogo = team.logo || findTeamLogo(team.name, logoIndex);
+            for (const a of flat) {
+              if (a?.displayName) {
+                const info: PlayerMeta = {
+                  jersey: a.jersey ? String(a.jersey) : undefined,
+                  position: a.position?.abbreviation,
+                  athleteId: a.id ? String(a.id) : undefined,
+                  teamAbbr: team.abbr || undefined,
+                  teamColor: team.color || undefined,
+                  teamAltColor: team.altColor || undefined,
+                  teamLogo,
+                };
+                const fullKey = normalizePlayerName(a.displayName);
+                map[fullKey] = info;
+                const noSuffixKey = stripNameSuffix(fullKey);
+                if (noSuffixKey !== fullKey) map[noSuffixKey] = info;
+              }
+            }
+            ROSTER_CACHE.set(ck, map);
+            Object.assign(merged, map);
+          })
+        );
+        setRosterMap(merged);
+      } catch {
+        // Non-blocking fallback
+      }
+    },
+    [logoIndex]
+  );
+
+  const findMetaForPlayer = useCallback(
+    (playerName: string): PlayerMeta | undefined => {
+      const fullNorm = normalizePlayerName(playerName);
+      if (rosterMap[fullNorm]) return rosterMap[fullNorm];
+      const noSuffix = stripNameSuffix(fullNorm);
+      if (rosterMap[noSuffix]) return rosterMap[noSuffix];
+
+      const parts = playerName.trim().split(/\s+/).filter(Boolean);
+      const last = normalizePlayerName(parts[parts.length - 1] || '');
+      const firstInit = (parts[0] || '')[0]?.toLowerCase() || '';
+      if (last.length > 2) {
+        const candidates = Object.entries(rosterMap).filter(([k]) => k.endsWith(last) || k.includes(last));
+        if (candidates.length === 1) return candidates[0][1];
+        const firstMatched = candidates.find(([k]) => k.startsWith(firstInit));
+        if (firstMatched) return firstMatched[1];
+      }
+      return undefined;
+    },
+    [rosterMap]
+  );
+
+  const loadPropsForGame = useCallback(
+    async (game: GameTile, forceRefresh = false) => {
+      setSelectedGame(game);
+      setPropsLoading(true);
+      setPropsError(null);
+      setLoadedProps([]);
+      setExpandedRowKey(null);
+      setPlayerSearch('');
+      setActiveMarketFilter('ALL');
+      setCollapsedMarkets({});
+      setRosterMap({});
+
+      loadRostersForGame(game);
+
+      try {
+        const params = new URLSearchParams({
+          eventId: game.id,
+          sport: game.sport,
+          homeTeam: game.homeTeam,
+          awayTeam: game.awayTeam,
+          force: forceRefresh ? 'true' : 'false',
+        });
+        const res = await fetch(`/api/fetch-game-props?${params.toString()}`);
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Failed to load player props');
+        }
+
+        const props: LoadedProp[] = Array.isArray(data.props) ? data.props : [];
+        setLoadedProps(props);
+        setPropsSource(data.source === 'cache' ? 'cache' : 'live');
+
+        if (forceRefresh && props.length > 0) {
+          toast({ title: 'Props Refreshed', description: `Loaded ${props.length} lines.` });
+        }
+      } catch (err: any) {
+        setPropsError(err.message || 'Could not load player props.');
+      } finally {
+        setPropsLoading(false);
+      }
+    },
+    [loadRostersForGame, toast]
+  );
+
+  /**
+   * Build FanDuel-style market sections where EVERY player is 1 row per stat category,
+   * containing a horizontal ladder of tiles:
+   * - One-sided (Anytime TD / Goal): single milestone tile sorted by highest implied probability.
+   * - Two-sided (O/U): main O/U pair FIRST, followed by any alt milestone lines in ascending order.
+   */
+  const marketSections = useMemo(() => {
+    if (!selectedGame || loadedProps.length === 0) return [];
+
+    const byMarket = new Map<string, LoadedProp[]>();
+    for (const p of loadedProps) {
+      const mKey = normalizeMarketKey(p.marketKey || p.market);
+      if (!byMarket.has(mKey)) byMarket.set(mKey, []);
+      byMarket.get(mKey)!.push(p);
+    }
+
+    const oneSidedText = getOneSidedLabel(selectedGame.sport);
+    const priority = getMarketPriority(selectedGame.sport);
+
+    const sections = Array.from(byMarket.entries()).map(([marketKey, marketProps]) => {
+      const meta = getMarketMeta(marketKey);
+      const isOneSided = isOneSidedMarket(marketKey);
+
+      // Group all lines by player name
+      const byPlayer = new Map<string, { playerName: string; playerId: string; lines: LoadedProp[] }>();
+      for (const p of marketProps) {
+        const pKey = normalizePlayerName(p.playerName);
+        if (!byPlayer.has(pKey)) {
+          byPlayer.set(pKey, { playerName: p.playerName, playerId: p.playerId, lines: [] });
+        }
+        byPlayer.get(pKey)!.lines.push(p);
+      }
+
+      const rows: GroupedPlayerRow[] = [];
+      for (const entry of byPlayer.values()) {
+        const mainCandidates = entry.lines.filter(l => !l.isAlt);
+        const altCandidates = entry.lines.filter(l => l.isAlt);
+
+        const tiles: LadderTile[] = [];
+        let primaryLine = 0;
+        let primaryImpliedProb = 0;
+
+        if (isOneSided) {
+          // Unified Touchdowns (1+ TD | 2+ TDs | 3+ TDs) or EPL Goalscorer
+          const combinedTdLines = [...mainCandidates, ...altCandidates];
+          if (marketKey === 'anytime_td') {
+            const steps = selectCleanAltMilestones(combinedTdLines, 'anytime_td');
+            if (steps.length === 0) continue;
+            primaryLine = steps[0].item.line;
+            primaryImpliedProb = americanToImpliedProb(steps[0].item.overOdds);
+
+            steps.forEach(({ item, label, milestoneValue }) => {
+              tiles.push({
+                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}_${milestoneValue}`,
+                label,
+                odds: item.overOdds,
+                line: item.line,
+                side: 'over',
+                pickString: milestoneValue === 1 ? 'Anytime (Yes)' : `${milestoneValue}+ TDs`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}`,
+                isAlt: milestoneValue > 1,
+              });
+            });
+          } else {
+            const main = combinedTdLines.sort((a, b) => a.line - b.line)[0];
+            if (!main) continue;
+            primaryLine = main.line;
+            primaryImpliedProb = americanToImpliedProb(main.overOdds);
+            tiles.push({
+              id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_yes`,
+              label: oneSidedText,
+              odds: main.overOdds,
+              line: main.line,
+              side: 'over',
+              pickString: 'Anytime (Yes)',
+              marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
+              isAlt: false,
+            });
+          }
+        } else {
+          // Two-sided markets: show the SINGLE primary O/U pair FIRST (never fake cross-book alts!),
+          // followed by clean stepped milestone lines from actual *_alternate markets.
+          const main = mainCandidates.find(m => m.underOdds !== null && m.underOdds !== undefined) || mainCandidates[0];
+          if (main) {
+            primaryLine = main.line;
+            primaryImpliedProb = americanToImpliedProb(main.overOdds);
+            tiles.push({
+              id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_over`,
+              label: `O ${main.line}`,
+              odds: main.overOdds,
+              line: main.line,
+              side: 'over',
+              pickString: `Over ${main.line}`,
+              marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
+              isAlt: false,
+            });
+            if (main.underOdds !== null && main.underOdds !== undefined) {
+              tiles.push({
+                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_under`,
+                label: `U ${main.line}`,
+                odds: main.underOdds,
+                line: main.line,
+                side: 'under',
+                pickString: `Under ${main.line}`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
+                isAlt: false,
+              });
+            }
+          }
+
+          if (altCandidates.length > 0) {
+            const cleanedAlts = selectCleanAltMilestones(altCandidates, marketKey, selectedGame.sport);
+            if (!main && cleanedAlts.length > 0) {
+              primaryLine = cleanedAlts[0].item.line;
+              primaryImpliedProb = americanToImpliedProb(cleanedAlts[0].item.overOdds);
+            }
+            for (const { item, label } of cleanedAlts) {
+              tiles.push({
+                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}_alt`,
+                label,
+                odds: item.overOdds,
+                line: item.line,
+                side: 'over',
+                pickString: `Over ${item.line}`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}`,
+                isAlt: true,
+              });
+            }
+          }
+        }
+
+        if (tiles.length === 0) continue;
+
+        rows.push({
+          playerId: entry.playerId,
+          playerName: entry.playerName,
+          primaryLine,
+          primaryImpliedProb,
+          tiles,
+        });
+      }
+
+      // Sort most likely players at the top
+      rows.sort((a, b) => {
+        if (isOneSided) {
+          if (b.primaryImpliedProb !== a.primaryImpliedProb) return b.primaryImpliedProb - a.primaryImpliedProb;
+          return a.playerName.localeCompare(b.playerName);
+        }
+        if (b.primaryLine !== a.primaryLine) return b.primaryLine - a.primaryLine;
+        if (b.primaryImpliedProb !== a.primaryImpliedProb) return b.primaryImpliedProb - a.primaryImpliedProb;
+        return a.playerName.localeCompare(b.playerName);
+      });
+
+      return { marketKey, meta, isOneSided, rows };
+    });
+
+    sections.sort((a, b) => {
+      const ia = priority.indexOf(a.marketKey);
+      const ib = priority.indexOf(b.marketKey);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.meta.label.localeCompare(b.meta.label);
+    });
+
+    return sections;
+  }, [loadedProps, selectedGame]);
+
+  const visibleSections = useMemo(() => {
+    const q = playerSearch.trim().toLowerCase();
+    return marketSections
+      .filter(s => activeMarketFilter === 'ALL' || s.marketKey === activeMarketFilter)
+      .map(s => ({
+        ...s,
+        rows: q ? s.rows.filter(r => r.playerName.toLowerCase().includes(q)) : s.rows,
+      }))
+      .filter(s => s.rows.length > 0);
+  }, [marketSections, activeMarketFilter, playerSearch]);
+
+  const isTileSelected = (tile: LadderTile): boolean => {
+    const found = picks.find(p => p.marketId === tile.marketId);
+    if (!found) return false;
+    if (tile.side === 'under') return found.pick.includes('Under');
+    return !found.pick.includes('Under');
+  };
+
+  const handleTileClick = (row: GroupedPlayerRow, marketLabel: string, tile: LadderTile) => {
+    if (!selectedGame) return;
+    addPick({
+      game: {
+        id: selectedGame.id,
+        oddsApiId: selectedGame.id,
+        sport: selectedGame.sport,
+        startTime: selectedGame.commenceTime,
+        homeTeam: { id: '', name: selectedGame.homeTeam, logo: findTeamLogo(selectedGame.homeTeam, logoIndex) || '', players: [] },
+        awayTeam: { id: '', name: selectedGame.awayTeam, logo: findTeamLogo(selectedGame.awayTeam, logoIndex) || '', players: [] },
+      },
+      pick: `${row.playerName} ${marketLabel} - ${tile.pickString}`,
+      odds: tile.odds,
+      betType: 'player_prop',
+      marketId: tile.marketId,
+      playerId: row.playerId,
+      market: marketLabel,
+      line: tile.line,
+    });
+  };
+
+  const toggleSection = (marketKey: string) => {
+    setCollapsedMarkets(prev => ({ ...prev, [marketKey]: !prev[marketKey] }));
+  };
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // GAME DETAIL VIEW — single compact header row + FanDuel horizontal ladder
+  // ───────────────────────────────────────────────────────────────────────────
+  if (selectedGame) {
+    return (
+      <div className="container mx-auto p-4 md:p-6 max-w-6xl space-y-5">
+        {/* Single Compact Header Row */}
+        <header className="flex items-center justify-between gap-2 sm:gap-3 pb-4 border-b border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedGame(null);
+              setLoadedProps([]);
+              setExpandedRowKey(null);
+            }}
+            className="text-sm font-medium text-slate-400 hover:text-white inline-flex items-center gap-1.5 transition-colors shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">All Games</span>
+          </button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg hover:bg-slate-900/90 border border-transparent hover:border-slate-800 transition-colors min-w-0 max-w-full"
+              >
+                <TeamLogoImg src={findTeamLogo(selectedGame.awayTeam, logoIndex)} name={selectedGame.awayTeam} size="sm" />
+                <span className="text-xs sm:text-base font-semibold text-white truncate">
+                  {selectedGame.awayTeam}
+                  <span className="text-slate-500 font-normal mx-1.5">@</span>
+                  {selectedGame.homeTeam}
+                </span>
+                <TeamLogoImg src={findTeamLogo(selectedGame.homeTeam, logoIndex)} name={selectedGame.homeTeam} size="sm" />
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="center"
+              className="w-80 max-h-[65vh] overflow-y-auto bg-[#0f131f] border-slate-800 text-slate-200"
+            >
+              {allGroupedForSwitcher.map((group, gi) => (
+                <DropdownMenuGroup key={group.sport}>
+                  {gi > 0 && <DropdownMenuSeparator className="bg-slate-800/80" />}
+                  <DropdownMenuLabel className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider px-3 py-1.5">
+                    {group.sport} ({group.games.length})
+                  </DropdownMenuLabel>
+                  {group.games.map(g => {
+                    const isCurrent = g.id === selectedGame.id;
+                    return (
+                      <DropdownMenuItem
+                        key={g.id}
+                        onClick={() => loadPropsForGame(g, false)}
+                        className="flex items-center justify-between gap-2 px-3 py-2 cursor-pointer focus:bg-slate-800/70"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
+                          <span className={`text-xs truncate ${isCurrent ? 'text-white font-semibold' : 'text-slate-300'}`}>
+                            {g.awayTeam} @ {g.homeTeam}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] text-slate-500 tabular-nums">
+                            {formatCompactDateTime(g.commenceTime)}
+                          </span>
+                          {isCurrent && <Check className="w-3.5 h-3.5 text-indigo-400" />}
+                        </div>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuGroup>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={propsLoading}
+            onClick={() => loadPropsForGame(selectedGame, true)}
+            className="border-slate-800 bg-transparent hover:bg-slate-900 text-slate-300 hover:text-white text-xs font-medium h-8 px-2.5 sm:px-3 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 sm:mr-1.5 ${propsLoading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh Lines</span>
+          </Button>
+        </header>
+
+        {/* Body */}
+        {propsLoading ? (
+          <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-400">
+            <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
+            <p className="text-xs">Loading player props...</p>
+          </div>
+        ) : propsError ? (
+          <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-xl flex items-center gap-3 text-red-400">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <p className="text-sm">{propsError}</p>
+          </div>
+        ) : marketSections.length === 0 ? (
+          <div className="py-16 text-center space-y-1.5">
+            <p className="text-sm font-medium text-slate-300">No player props posted yet for this game.</p>
+            <p className="text-xs text-slate-500">Sportsbooks typically post lines closer to start time.</p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Clean Market Filter Tabs + Search Player */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                <button
+                  type="button"
+                  onClick={() => setActiveMarketFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
+                    activeMarketFilter === 'ALL'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                  }`}
+                >
+                  All Markets
+                </button>
+                {marketSections.map(s => {
+                  const active = activeMarketFilter === s.marketKey;
+                  return (
+                    <button
+                      key={s.marketKey}
+                      type="button"
+                      onClick={() => setActiveMarketFilter(s.marketKey)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors inline-flex items-center gap-1.5 shrink-0 ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-500'
+                          : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      <span>{s.meta.label}</span>
+                      <span className={`text-[10px] font-mono tabular-nums ${active ? 'text-indigo-200' : 'text-slate-600'}`}>
+                        {s.rows.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative w-full md:w-56 shrink-0">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={playerSearch}
+                  onChange={e => setPlayerSearch(e.target.value)}
+                  placeholder="Search player..."
+                  className="pl-8 pr-8 h-8 bg-[#0f121b] border-slate-800 text-xs rounded-lg placeholder:text-slate-500"
+                />
+                {playerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPlayerSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* Collapsible FanDuel-Style Category Sections */}
+            <div className="space-y-4">
+              {visibleSections.map(section => {
+                const isCollapsed = Boolean(collapsedMarkets[section.marketKey]);
+
+                return (
+                  <div
+                    key={section.marketKey}
+                    className="rounded-xl border border-slate-800/90 bg-[#0f121b] overflow-hidden"
+                  >
+                    {/* Section Header */}
+                    <button
+                      type="button"
+                      onClick={() => toggleSection(section.marketKey)}
+                      className="w-full px-4 sm:px-5 py-3 flex items-center justify-between gap-2 bg-[#121622] hover:bg-[#161b2a] border-b border-slate-800/80 transition-colors"
+                    >
+                      <div className="flex items-baseline gap-2">
+                        <h3 className="text-sm font-semibold text-white tracking-tight">
+                          {section.meta.label}
+                        </h3>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          ({section.rows.length})
+                        </span>
+                      </div>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+                          isCollapsed ? '-rotate-90' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {/* Player Ladder Rows */}
+                    {!isCollapsed && (
+                      <div className="divide-y divide-slate-800/70">
+                        {section.rows.map(row => {
+                          const meta = findMetaForPlayer(row.playerName);
+                          const rowKey = `${section.marketKey}_${row.playerId}`;
+                          const isExpanded = expandedRowKey === rowKey;
+                          const subParts = [meta?.position, meta?.teamAbbr].filter(Boolean);
+                          const metaSub = subParts.join(' • ');
+
+                          return (
+                            <div key={rowKey}>
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 sm:px-5 py-3 hover:bg-slate-900/30 transition-colors">
+                                {/* Left: Jersey SVG + Overlapping Mini Logo + Player Name + Trend Toggle */}
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedRowKey(isExpanded ? null : rowKey)}
+                                  className="flex items-center gap-3 min-w-0 sm:w-56 md:w-64 shrink-0 text-left group"
+                                >
+                                  <JerseyBadge meta={meta} />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-sm font-semibold text-slate-100 group-hover:text-white truncate leading-tight">
+                                        {row.playerName}
+                                      </span>
+                                      <BarChart3
+                                        className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                                          isExpanded
+                                            ? 'text-indigo-400'
+                                            : 'text-slate-600 group-hover:text-indigo-400'
+                                        }`}
+                                      />
+                                    </div>
+                                    {metaSub && (
+                                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight truncate">
+                                        {metaSub}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+
+                                {/* Right: Scrollbar-free Horizontal Odds Strip with fade masks & hover chevrons */}
+                                <HorizontalOddsStrip>
+                                  {row.tiles.map(tile => {
+                                    const selected = isTileSelected(tile);
+                                    return (
+                                      <button
+                                        key={tile.id}
+                                        type="button"
+                                        onClick={() => handleTileClick(row, section.meta.label, tile)}
+                                        className={`shrink-0 w-[92px] h-[62px] rounded-lg border flex flex-col items-center justify-center px-2 py-1.5 transition-all ${
+                                          selected
+                                            ? 'bg-indigo-600/20 border-indigo-500 text-white'
+                                            : 'bg-[#141824] border-slate-700/60 hover:border-indigo-500/80 hover:bg-indigo-500/10'
+                                        }`}
+                                      >
+                                        <span className="text-[12px] font-semibold text-white leading-tight tabular-nums whitespace-nowrap">
+                                          {tile.label}
+                                        </span>
+                                        <span
+                                          className={`text-[12px] font-semibold font-mono tabular-nums mt-1 leading-tight ${
+                                            selected ? 'text-indigo-200' : 'text-indigo-400'
+                                          }`}
+                                        >
+                                          {formatOdds(tile.odds)}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </HorizontalOddsStrip>
+                              </div>
+
+                              {/* Recessed L5/L10 Trend Graph directly below the row */}
+                              {isExpanded && (
+                                <PlayerTrendPanel
+                                  athleteId={meta?.athleteId}
+                                  playerName={row.playerName}
+                                  matchup={`${selectedGame.awayTeam} @ ${selectedGame.homeTeam}`}
+                                  sport={selectedGame.sport}
+                                  marketKey={section.marketKey}
+                                  line={row.primaryLine}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {propsSource === 'cache' && (
+              <p className="text-[11px] text-slate-600 text-right">
+                Serving cached lines • click Refresh to pull latest
+              </p>
+            )}
           </div>
         )}
       </div>
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // GAME PICKER VIEW — clean header + grouped 4-column league grids
+  // ───────────────────────────────────────────────────────────────────────────
+  return (
+    <div className="container mx-auto p-4 md:p-8 max-w-7xl space-y-6">
+      <header className="space-y-4">
+        <h1 className="text-3xl font-bold tracking-tight text-white">
+          Player Props
+        </h1>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+          <Tabs
+            value={selectedSport}
+            onValueChange={v => {
+              setSelectedSport(v as 'ALL' | ActivePropSport);
+            }}
+          >
+            <TabsList className="bg-slate-900/80 p-1 border border-slate-800 rounded-lg h-auto">
+              {(['ALL', 'NBA', 'NFL', 'EPL'] as const).map(tab => (
+                <TabsTrigger
+                  key={tab}
+                  value={tab}
+                  className="text-xs font-semibold px-3.5 py-1.5 rounded-md text-slate-400 data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-colors"
+                >
+                  {tab === 'ALL' ? 'All' : tab}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Input
+              value={teamSearch}
+              onChange={e => setTeamSearch(e.target.value)}
+              placeholder="Search team..."
+              className="pl-9 pr-8 h-9 bg-slate-900/60 border-slate-800 text-sm rounded-lg placeholder:text-slate-500 focus-visible:ring-indigo-500/50"
+            />
+            {teamSearch && (
+              <button
+                type="button"
+                onClick={() => setTeamSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {gamesLoading ? (
+        <div className="flex items-center justify-center py-16 gap-2 text-slate-400 text-sm">
+          <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+          <span>Loading upcoming games...</span>
+        </div>
+      ) : groupedLeagues.length === 0 ? (
+        <div className="bg-slate-900/30 border border-slate-800 rounded-xl p-12 text-center text-slate-400 text-sm">
+          No upcoming {selectedSport === 'ALL' ? 'EPL, NFL, or NBA' : selectedSport} games within the next 2 days.
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {groupedLeagues.map(({ sport, games }) => (
+            <section key={sport} className="space-y-3">
+              <div className="flex items-baseline gap-2">
+                <h2 className="text-sm font-semibold text-slate-200 tracking-wide">
+                  {sport}
+                </h2>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  ({games.length})
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                {games.map(tile => {
+                  const awayLogo = findTeamLogo(tile.awayTeam, logoIndex);
+                  const homeLogo = findTeamLogo(tile.homeTeam, logoIndex);
+                  const { time, dayLabel } = formatStartTime(tile.commenceTime);
+
+                  return (
+                    <button
+                      key={tile.id}
+                      type="button"
+                      onClick={() => loadPropsForGame(tile, false)}
+                      className="group w-full text-left rounded-xl border border-slate-800/90 bg-slate-900/40 hover:bg-slate-900/80 hover:border-slate-600 px-4 py-3.5 transition-all flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-2.5 flex-1">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TeamLogoImg src={awayLogo} name={tile.awayTeam} />
+                          <span className="text-sm font-medium text-slate-100 truncate group-hover:text-white transition-colors">
+                            {tile.awayTeam}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TeamLogoImg src={homeLogo} name={tile.homeTeam} />
+                          <span className="text-sm font-medium text-slate-200 truncate group-hover:text-white transition-colors">
+                            {tile.homeTeam}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 pl-2 border-l border-slate-800/70 min-w-[68px]">
+                        {dayLabel && (
+                          <div className="text-[11px] font-medium text-slate-500 leading-tight mb-0.5">
+                            {dayLabel}
+                          </div>
+                        )}
+                        <div className="text-xs font-medium text-slate-400 tabular-nums whitespace-nowrap">
+                          {time}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -209,7 +209,7 @@ export interface PlayerProp {
   sport: SportName;
   line: number;
   overOdds: number;
-  underOdds: number;
+  underOdds: number | null;
 }
 
 // Coaching & Analytics Types

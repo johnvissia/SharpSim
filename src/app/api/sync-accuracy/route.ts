@@ -83,10 +83,10 @@ export async function GET(request: NextRequest) {
 
         // 1. Fetch Schedule and Daily Games
         const allGames = await fetchEspnSchedule();
-        const dailyGames = await resilientGetCollection<DailyGame>('daily_games', 300);
+        const dailyGames = await resilientGetCollection<DailyGame>('daily_games', 3000);
 
         // 2. Load Existing Predictions (resilient to Admin SDK auth issues)
-        const allPredictions = await resilientGetCollection<any>('model_predictions', 500);
+        const allPredictions = await resilientGetCollection<any>('model_predictions', 3000);
 
         // Cleanup check: Re-open predictions that were mistakenly graded as 0-0 for non-soccer sports
         const SOCCER_SPORTS = ['EPL', 'MLS', 'UCL'];

@@ -4,6 +4,78 @@ import { resilientGetCollection, batchSetRestDocs } from '@/lib/firestore-rest';
 
 export const dynamic = 'force-dynamic';
 
+const PROPS_SPORT_CONFIG: Record<string, { sportKey: string; markets: string[] }> = {
+  NBA: {
+    sportKey: 'basketball_nba',
+    markets: [
+      'player_points',
+      'player_points_alternate',
+      'player_rebounds',
+      'player_rebounds_alternate',
+      'player_assists',
+      'player_assists_alternate',
+      'player_threes',
+      'player_threes_alternate',
+    ],
+  },
+  NFL: {
+    sportKey: 'americanfootball_nfl',
+    markets: [
+      'player_pass_yds',
+      'player_pass_yds_alternate',
+      'player_rush_yds',
+      'player_rush_yds_alternate',
+      'player_reception_yds',
+      'player_reception_yds_alternate',
+      'player_pass_tds',
+      'player_receptions',
+      'player_anytime_td',
+      'player_tds_over',
+    ],
+  },
+  EPL: {
+    sportKey: 'soccer_epl',
+    markets: [
+      'player_goal_scorer_anytime',
+      'player_shots_on_target',
+      'player_shots',
+      'player_assists',
+    ],
+  },
+};
+
+const ONE_SIDED_MARKETS = new Set([
+  'player_anytime_td',
+  'player_tds_over',
+  'player_goal_scorer_anytime',
+]);
+
+const ALT_MARKET_BASE: Record<string, string> = {
+  // NBA
+  player_points_alternate: 'points',
+  player_rebounds_alternate: 'rebounds',
+  player_assists_alternate: 'assists',
+  player_threes_alternate: 'threes',
+  // NFL
+  player_pass_yds_alternate: 'pass_yds',
+  player_rush_yds_alternate: 'rush_yds',
+  player_reception_yds_alternate: 'reception_yds',
+  player_tds_over: 'anytime_td',
+};
+
+function getBaseMarketKey(rawMarketKey: string): string {
+  if (ALT_MARKET_BASE[rawMarketKey]) return ALT_MARKET_BASE[rawMarketKey];
+  return rawMarketKey.replace(/^player_/, '');
+}
+
+function isAlternateMarket(rawMarketKey: string): boolean {
+  return rawMarketKey in ALT_MARKET_BASE;
+}
+
+function normalizeTeam(name: string): string {
+  return (name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
@@ -13,37 +85,51 @@ export async function GET(request: NextRequest) {
     const awayTeam = (searchParams.get('awayTeam') || '').toLowerCase();
     const forceRefresh = searchParams.get('force') === 'true';
 
-    // NHL player props are TBD (Coming Soon)
-    if (sport === 'NHL') {
+    const sportCfg = PROPS_SPORT_CONFIG[sport];
+    if (!sportCfg) {
       return NextResponse.json({
         success: true,
         tbd: true,
         props: [],
-        message: 'NHL player props and projections are TBD and coming soon.'
+        message: `${sport} player props are paused. Active props sports: NBA, NFL, EPL.`
       });
     }
 
     // 1. FAST CACHE CHECK: Query Firestore pre-synced props first (0 Odds API cost)
     if (!forceRefresh) {
       try {
-        const cachedProps = await resilientGetCollection<any>('player_props');
+        const cachedProps = await resilientGetCollection<any>('player_props', 3000);
+        const hNorm = normalizeTeam(homeTeam);
+        const aNorm = normalizeTeam(awayTeam);
         const matched = cachedProps.filter(p => {
+          if (p.sport && p.sport.toUpperCase() !== sport) return false;
           if (eventId && p.gameId === eventId) return true;
-          if (p.matchup && (homeTeam || awayTeam)) {
-            const m = (p.matchup || '').toLowerCase();
-            const homePart = homeTeam ? homeTeam.split(' ').pop() : '';
-            const awayPart = awayTeam ? awayTeam.split(' ').pop() : '';
-            return (homePart && m.includes(homePart)) || (awayPart && m.includes(awayPart));
+          if (p.matchup && hNorm && aNorm) {
+            const mNorm = normalizeTeam(p.matchup);
+            if (mNorm.includes(hNorm) && mNorm.includes(aNorm)) return true;
+            const homePart = homeTeam.split(' ').pop() || '';
+            const awayPart = awayTeam.split(' ').pop() || '';
+            const mLower = p.matchup.toLowerCase();
+            return Boolean(homePart && awayPart && mLower.includes(homePart) && mLower.includes(awayPart));
           }
           return false;
         });
 
         if (matched.length > 0) {
-          console.log(`⚡ Serving ${matched.length} player props directly from Firestore cache (0 API quota used)`);
+          console.log(`⚡ Serving ${matched.length} ${sport} player props directly from Firestore cache (0 API quota used)`);
+          const normalized = matched.map(p => {
+            const rawKey = p.marketKey || p.market || '';
+            const baseKey = getBaseMarketKey(rawKey).toLowerCase().replace(/\s+/g, '_');
+            return {
+              ...p,
+              market: baseKey,
+              isAlt: Boolean(p.isAlt) || isAlternateMarket(rawKey),
+            };
+          });
           return NextResponse.json({
             success: true,
-            props: matched,
-            count: matched.length,
+            props: normalized,
+            count: normalized.length,
             source: 'cache'
           });
         }
@@ -57,7 +143,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Missing Odds API Key' }, { status: 500 });
     }
 
-    const sportKey = sport === 'NBA' ? 'basketball_nba' : sport === 'MLB' ? 'baseball_mlb' : 'americanfootball_nfl';
+    const sportKey = sportCfg.sportKey;
 
     // If eventId is missing, empty, or numeric (e.g. ESPN ID 401909977), resolve to Odds API event ID
     if (!eventId || /^\d+$/.test(eventId)) {
@@ -71,7 +157,7 @@ export async function GET(request: NextRequest) {
               const eAway = (e.away_team || '').toLowerCase();
               const homeMatch = homeTeam && (eHome.includes(homeTeam) || homeTeam.includes(eHome) || eHome.split(' ').pop() === homeTeam.split(' ').pop());
               const awayMatch = awayTeam && (eAway.includes(awayTeam) || awayTeam.includes(eAway) || eAway.split(' ').pop() === awayTeam.split(' ').pop());
-              return homeMatch || awayMatch;
+              return homeMatch && awayMatch;
             });
             if (matched) {
               eventId = matched.id;
@@ -92,22 +178,9 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    console.log(`🎯 Fetching player props from Odds API for event: ${eventId} (${sportKey})`);
+    console.log(`🎯 Fetching ${sport} player props from Odds API for event: ${eventId} (${sportKey})`);
 
-    // The Odds API endpoint for player props
-    const markets = [
-      'player_points',
-      'player_rebounds', 
-      'player_assists',
-      'player_threes',
-      'player_blocks',
-      'player_steals',
-      'player_turnovers',
-      'player_points_rebounds_assists',
-      'player_points_rebounds',
-      'player_points_assists',
-      'player_rebounds_assists'
-    ].join(',');
+    const markets = sportCfg.markets.join(',');
 
     const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/events/${eventId}/odds?apiKey=${API_KEY}&regions=us&markets=${markets}&oddsFormat=american`;
 
@@ -126,7 +199,8 @@ export async function GET(request: NextRequest) {
     }
 
     if (!response.ok) {
-      throw new Error(`Odds API error: ${response.status}`);
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Odds API error: ${response.status} ${errText}`);
     }
 
     const data = await response.json();
@@ -145,63 +219,138 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Parse player props from bookmakers
-    const playerPropsMap = new Map();
+    // Parse player props from bookmakers:
+    // - Prefer DraftKings first for deeper NFL alternate yardage/TD ladders, then FanDuel, then Pinnacle.
+    // - Take ONLY the first preferred bookmaker's MAIN line per (player, baseMarket) so
+    //   slightly different main lines across books (e.g. 302.5, 305.5, 306.5) NEVER turn into fake alts.
+    // - Pull real alternate markets (*_alternate, player_tds_over) cleanly as isAlt: true.
+    const bkPriority = sport === 'EPL' ? ['fanduel', 'draftkings', 'pinnacle'] : ['draftkings', 'fanduel', 'pinnacle'];
+    const sortedBooks = [...data.bookmakers].sort((a: any, b: any) => {
+      const ia = bkPriority.indexOf(a.key);
+      const ib = bkPriority.indexOf(b.key);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
 
-    for (const bookmaker of data.bookmakers) {
+    const mainPropsByPlayer = new Map<string, any>(); // `${playerNorm}_${baseMarket}` -> single main prop
+    const altPropsMap = new Map<string, any>(); // `${playerNorm}_${baseMarket}_${line}` -> alt milestone prop
+
+    for (const bookmaker of sortedBooks) {
       if (!bookmaker.markets) continue;
 
       for (const market of bookmaker.markets) {
         const marketType = market.key;
+        const baseMarket = getBaseMarketKey(marketType);
+        const isAlt = isAlternateMarket(marketType);
+        const isOneSided = ONE_SIDED_MARKETS.has(marketType);
+        const isEplMilestoneMarket =
+          sport === 'EPL' &&
+          (marketType === 'player_shots_on_target' ||
+            marketType === 'player_shots' ||
+            marketType === 'player_assists');
 
-        for (const outcome of market.outcomes) {
+        if (isAlt) {
+          for (const outcome of market.outcomes || []) {
+            const playerName = outcome.description;
+            const price = outcome.price;
+            const line = outcome.point;
+            if (!playerName || line === undefined || outcome.name !== 'Over') continue;
+
+            const pNorm = normalizeTeam(playerName);
+            const altKey = `${pNorm}_${baseMarket}_${line}`;
+            if (altPropsMap.has(altKey)) continue; // keep first preferred bookmaker
+
+            altPropsMap.set(altKey, {
+              id: `${eventId}_${playerName.replace(/\s+/g, '_')}_${marketType}_${String(line).replace('.', 'p')}`,
+              playerId: playerName.replace(/\s+/g, '_'),
+              playerName,
+              market: baseMarket,
+              marketKey: marketType,
+              line,
+              overOdds: price,
+              underOdds: null,
+              isAlt: true,
+            });
+          }
+          continue;
+        }
+
+        // Standard main line (or EPL milestone Over/Yes line)
+        const bookMainBuffer = new Map<string, any>();
+        for (const outcome of market.outcomes || []) {
           const playerName = outcome.description;
-          const line = outcome.point;
-          const price = outcome.price; // American odds
-
+          const price = outcome.price;
+          const line = marketType === 'player_anytime_td' || marketType === 'player_goal_scorer_anytime' ? 0.5 : outcome.point;
           if (!playerName || line === undefined) continue;
 
-          const propKey = `${playerName}_${marketType}_${line}`;
-
-          if (!playerPropsMap.has(propKey)) {
-            playerPropsMap.set(propKey, {
+          const pNorm = normalizeTeam(playerName);
+          const bufKey = `${pNorm}_${baseMarket}_${line}`;
+          if (!bookMainBuffer.has(bufKey)) {
+            bookMainBuffer.set(bufKey, {
+              id: `${eventId}_${playerName.replace(/\s+/g, '_')}_${marketType}_${String(line).replace('.', 'p')}`,
               playerId: playerName.replace(/\s+/g, '_'),
-              playerName: playerName,
-              market: marketType.replace('player_', ''),
-              line: line,
+              playerName,
+              market: baseMarket,
+              marketKey: marketType,
+              line,
               overOdds: null,
               underOdds: null,
+              isAlt: false,
             });
           }
 
-          const prop = playerPropsMap.get(propKey);
-
-          // Determine if this is over or under
-          if (outcome.name === 'Over') {
+          const prop = bookMainBuffer.get(bufKey)!;
+          if (outcome.name === 'Over' && prop.overOdds === null) {
             prop.overOdds = price;
-          } else if (outcome.name === 'Under') {
+          } else if (outcome.name === 'Under' && prop.underOdds === null) {
             prop.underOdds = price;
+          } else if (outcome.name === 'Yes' && isOneSided && prop.overOdds === null) {
+            prop.overOdds = price;
+          }
+        }
+
+        for (const prop of bookMainBuffer.values()) {
+          const valid =
+            isOneSided || isEplMilestoneMarket
+              ? prop.overOdds !== null
+              : prop.overOdds !== null && prop.underOdds !== null;
+          if (!valid) continue;
+
+          const pNorm = normalizeTeam(prop.playerName);
+          const mainKey = `${pNorm}_${baseMarket}`;
+
+          if (isEplMilestoneMarket && prop.underOdds === null) {
+            // Treat EPL Over-only shots/assists milestones as alt tiles on the same row
+            const altKey = `${pNorm}_${baseMarket}_${prop.line}`;
+            if (!altPropsMap.has(altKey)) {
+              altPropsMap.set(altKey, { ...prop, isAlt: true });
+            }
+          } else if (!mainPropsByPlayer.has(mainKey)) {
+            mainPropsByPlayer.set(mainKey, prop);
           }
         }
       }
     }
 
-    // Filter to only complete props (have both over and under)
-    const props = Array.from(playerPropsMap.values()).filter(
-      prop => prop.overOdds !== null && prop.underOdds !== null
-    );
+    const props = [
+      ...Array.from(mainPropsByPlayer.values()),
+      ...Array.from(altPropsMap.values()),
+    ];
 
-    console.log(`✅ Parsed ${props.length} player props`);
+    console.log(`✅ Parsed ${props.length} ${sport} player props (${mainPropsByPlayer.size} main, ${altPropsMap.size} alt)`);
 
     // Cache newly fetched props into Firestore player_props for instant 0-cost retrieval
     if (props.length > 0) {
+      const matchupStr = data.away_team && data.home_team
+        ? `${data.away_team} @ ${data.home_team}`
+        : (awayTeam && homeTeam) ? `${awayTeam} @ ${homeTeam}` : '';
       const docsToSave = props.map(p => ({
-        id: `${eventId}_${p.playerId}_${p.market}`,
+        id: p.id,
         data: {
           ...p,
           gameId: eventId,
           sport: sport,
-          matchup: (awayTeam && homeTeam) ? `${awayTeam} @ ${homeTeam}` : '',
+          matchup: matchupStr,
+          commenceTime: data.commence_time || new Date().toISOString(),
           updatedAt: new Date().toISOString()
         }
       }));

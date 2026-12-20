@@ -33,15 +33,23 @@ const API_KEY = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUp
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498';
 const ODDS_API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY || '';
 
-const SPORTS_CONFIG = [
+// Sports actively synced every day (Odds API + Models).
+// UCL and NHL are intentionally paused until further notice to conserve Odds API quota.
+const ACTIVE_DAILY_SPORTS = new Set(['NBA', 'NFL', 'EPL']);
+
+const ALL_SPORTS_CONFIG = [
   { sport: 'NFL', espnPath: 'football/nfl', oddsKey: 'americanfootball_nfl' },
   { sport: 'NBA', espnPath: 'basketball/nba', oddsKey: 'basketball_nba' },
   { sport: 'MLB', espnPath: 'baseball/mlb', oddsKey: 'baseball_mlb' },
   { sport: 'NCAAM', espnPath: 'basketball/mens-college-basketball', oddsKey: 'basketball_ncaab' },
   { sport: 'EPL', espnPath: 'soccer/eng.1', oddsKey: 'soccer_epl' },
   { sport: 'UCL', espnPath: 'soccer/uefa.champions', oddsKey: 'soccer_uefa_champs_league' },
-  { sport: 'NHL', espnPath: 'hockey/nhl', oddsKey: 'icehockey_nhl' }
+  { sport: 'NHL', espnPath: 'hockey/nhl', oddsKey: 'icehockey_nhl' },
+  { sport: 'MLS', espnPath: 'soccer/usa.1', oddsKey: 'soccer_usa_mls' },
+  { sport: 'WNBA', espnPath: 'basketball/wnba', oddsKey: 'basketball_wnba' }
 ];
+
+const SPORTS_CONFIG = ALL_SPORTS_CONFIG.filter(s => ACTIVE_DAILY_SPORTS.has(s.sport));
 
 async function getAuthToken() {
   try {
@@ -100,22 +108,33 @@ function toFirestoreValue(val) {
   return { stringValue: String(val) };
 }
 
-async function getCollection(token, collectionName, pageSize = 300) {
+async function getCollection(token, collectionName, pageSize = 300, maxPages = 15) {
   const headers = { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${pageSize}`;
-  const res = await fetch(url, { headers });
-  if (!res.ok) return [];
-  const data = await res.json();
-  return (data.documents || []).map(d => {
-    const id = d.name.split('/').pop();
-    const obj = { id };
-    for (const [k, v] of Object.entries(d.fields || {})) {
-      obj[k] = parseFirestoreValue(v);
+  const docs = [];
+  let pageToken = '';
+  for (let page = 0; page < maxPages; page++) {
+    const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${pageSize}${tokenParam}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      console.warn(`[daily-sync] Failed to read ${collectionName} (page ${page + 1}): HTTP ${res.status}`);
+      break;
     }
-    return obj;
-  });
+    const data = await res.json();
+    for (const d of (data.documents || [])) {
+      const id = d.name.split('/').pop();
+      const obj = { id };
+      for (const [k, v] of Object.entries(d.fields || {})) {
+        obj[k] = parseFirestoreValue(v);
+      }
+      docs.push(obj);
+    }
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return docs;
 }
 
 async function batchSetDocs(token, collectionName, docs) {
@@ -141,11 +160,15 @@ async function batchSetDocs(token, collectionName, docs) {
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit?key=${API_KEY}`;
-    await fetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({ writes })
     });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Firestore batch write failed for ${collectionName}: HTTP ${res.status} ${errText}`);
+    }
   }
 }
 
@@ -173,7 +196,7 @@ async function phase1GradeAccuracy(token) {
   const updates = [];
 
   for (const pred of pending) {
-    const sportConfig = SPORTS_CONFIG.find(s => s.sport === pred.sport);
+    const sportConfig = ALL_SPORTS_CONFIG.find(s => s.sport === pred.sport);
     if (!sportConfig) continue;
 
     try {
@@ -252,35 +275,84 @@ async function phase1GradeAccuracy(token) {
 async function phase2IngestOdds(token) {
   console.log('\n[PHASE 2] 📡 Ingesting Live Market Lines & Odds...');
   let totalOddsGames = 0;
+  let remainingCredits = null;
+  const bySport = {};
 
   if (!ODDS_API_KEY) {
     console.warn('⚠️ No ODDS_API_KEY found, skipping live odds update.');
-    return { totalOddsGames: 0 };
+    return { totalOddsGames: 0, remainingCredits, bySport };
+  }
+
+  // Check active sports first (0 credit cost) so off-season sports are skipped cleanly
+  let activeSportKeys = null;
+  try {
+    const sportsRes = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${ODDS_API_KEY}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (sportsRes.ok) {
+      const sportsList = await sportsRes.json();
+      if (Array.isArray(sportsList)) {
+        activeSportKeys = new Set(sportsList.filter(s => s.active).map(s => s.key));
+      }
+      const rem = sportsRes.headers.get('x-requests-remaining');
+      if (rem !== null) remainingCredits = Number(rem);
+    } else {
+      console.warn(`  ⚠️ Could not check active sports list (HTTP ${sportsRes.status}); falling back to querying all configured sports.`);
+    }
+  } catch (e) {
+    console.warn(`  ⚠️ Active sports lookup failed (${e.message}); falling back to querying all configured sports.`);
   }
 
   for (const item of SPORTS_CONFIG) {
+    if (activeSportKeys && !activeSportKeys.has(item.oddsKey)) {
+      bySport[item.sport] = { status: 'off_season', count: 0 };
+      console.log(`  • [${item.sport}] Off-season / inactive on The Odds API — skipped (0 credits).`);
+      continue;
+    }
+
     try {
       const url = `https://api.the-odds-api.com/v4/sports/${item.oddsKey}/odds/?apiKey=${ODDS_API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`;
-      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      let res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+
+      // Retry once on transient rate limit (429)
+      if (res.status === 429) {
+        console.warn(`  ⚠️ Rate limited (HTTP 429) for ${item.sport}, retrying after 2s...`);
+        await new Promise(r => setTimeout(r, 2000));
+        res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      }
+
+      const rem = res.headers.get('x-requests-remaining');
+      if (rem !== null) remainingCredits = Number(rem);
 
       if (!res.ok) {
-        if (res.status === 401) {
-          console.warn(`  ⚠️ The Odds API quota reached or key invalid for ${item.sport} (HTTP 401). Using existing cached lines.`);
+        const errBody = await res.text().catch(() => '');
+        bySport[item.sport] = { status: `error_${res.status}`, count: 0 };
+        if (res.status === 401 || res.status === 403) {
+          console.warn(`  ⚠️ The Odds API quota reached or key invalid for ${item.sport} (HTTP ${res.status}): ${errBody}. Stopping odds fetches.`);
           break;
         }
+        console.warn(`  ⚠️ Failed to fetch odds for ${item.sport} (HTTP ${res.status}): ${errBody}`);
         continue;
       }
 
       const data = await res.json();
-      if (!Array.isArray(data) || data.length === 0) continue;
+      if (!Array.isArray(data) || data.length === 0) {
+        bySport[item.sport] = { status: 'no_games', count: 0 };
+        console.log(`  • [${item.sport}] 0 upcoming games returned.`);
+        continue;
+      }
 
       const batch = [];
       const now = Date.now();
       const freezeBufferMs = 15 * 60 * 1000;
+      let skippedFrozen = 0;
 
       for (const game of data) {
         const gameStart = new Date(game.commence_time).getTime();
-        if (now >= gameStart - freezeBufferMs) continue;
+        if (now >= gameStart - freezeBufferMs) {
+          skippedFrozen++;
+          continue;
+        }
 
         batch.push({
           id: game.id,
@@ -298,15 +370,20 @@ async function phase2IngestOdds(token) {
 
       if (batch.length > 0) {
         await batchSetDocs(token, 'daily_games', batch);
-        console.log(`  ✓ Synced ${batch.length} lines for ${item.sport}`);
+        bySport[item.sport] = { status: 'synced', count: batch.length, skippedFrozen };
+        console.log(`  ✓ Synced ${batch.length} lines for ${item.sport}${skippedFrozen ? ` (${skippedFrozen} frozen/started)` : ''}${remainingCredits !== null ? ` [credits left: ${remainingCredits}]` : ''}`);
+      } else {
+        bySport[item.sport] = { status: 'all_frozen', count: 0, skippedFrozen };
+        console.log(`  • [${item.sport}] All ${data.length} game(s) already within 15m lock window.`);
       }
     } catch (e) {
+      bySport[item.sport] = { status: 'error', error: e.message, count: 0 };
       console.warn(`  ⚠️ Could not update odds for ${item.sport}:`, e.message);
     }
   }
 
-  console.log(`✅ Live odds ingestion complete. Total games synced: ${totalOddsGames}`);
-  return { totalOddsGames };
+  console.log(`✅ Live odds ingestion complete. Total games synced: ${totalOddsGames}${remainingCredits !== null ? ` (Credits remaining: ${remainingCredits})` : ''}`);
+  return { totalOddsGames, remainingCredits, bySport };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -314,9 +391,15 @@ async function phase2IngestOdds(token) {
 // ─────────────────────────────────────────────────────────────────────────────
 async function phase3RunModels(token) {
   console.log('\n[PHASE 3] 🧠 Running All Sport Models & Simulating Games...');
-  const dailyGames = await getCollection(token, 'daily_games', 300);
+  const [dailyGames, existingPredictions] = await Promise.all([
+    getCollection(token, 'daily_games', 300),
+    getCollection(token, 'model_predictions', 300)
+  ]);
+  const existingPredMap = new Map(existingPredictions.map(p => [p.id, p]));
+  console.log(`Loaded ${dailyGames.length} daily_games docs and ${existingPredictions.length} existing model_predictions.`);
   const predictionsToSave = [];
   const signalsSummary = { 'ELITE VALUE': 0, 'STRONG VALUE': 0, 'PLAYABLE': 0, 'No Play': 0 };
+  let skippedExisting = 0;
 
   for (const item of SPORTS_CONFIG) {
     let events = [];
@@ -341,22 +424,39 @@ async function phase3RunModels(token) {
       if (!homeComp || !awayComp) continue;
 
       const gameId = event.id;
+      const existingPred = existingPredMap.get(gameId);
+      if (existingPred && (existingPred.status === 'graded' || existingPred.isFrozen === true)) {
+        skippedExisting++;
+        continue;
+      }
+
       const homeTeam = homeComp.team.displayName || homeComp.team.name;
       const awayTeam = awayComp.team.displayName || awayComp.team.name;
       const startTime = event.date;
+      const eventStartMs = new Date(startTime).getTime();
 
       const hNorm = normalize(homeTeam);
       const aNorm = normalize(awayTeam);
 
-      // Match with consensus market spread from dailyGames
+      // Match with consensus market spread from dailyGames (preferring same-day matchup)
       let spreadPoints = 0;
       let spreadSource = "Pick'em / Model Fair Value";
 
-      const matchedGame = dailyGames.find(d => {
-        const dh = normalize(d.homeTeam || '');
-        const da = normalize(d.awayTeam || '');
-        return (dh.includes(hNorm) || hNorm.includes(dh)) && (da.includes(aNorm) || aNorm.includes(da));
-      });
+      const matchedGame = dailyGames
+        .filter(d => {
+          const dh = normalize(d.homeTeam || '');
+          const da = normalize(d.awayTeam || '');
+          if (!dh || !da) return false;
+          const teamsMatch = (dh.includes(hNorm) || hNorm.includes(dh)) && (da.includes(aNorm) || aNorm.includes(da));
+          if (!teamsMatch) return false;
+          if (!d.commenceTime || isNaN(eventStartMs)) return true;
+          return Math.abs(new Date(d.commenceTime).getTime() - eventStartMs) < 36 * 60 * 60 * 1000;
+        })
+        .sort((a, b) => {
+          const ta = Math.abs(new Date(a.commenceTime || 0).getTime() - eventStartMs);
+          const tb = Math.abs(new Date(b.commenceTime || 0).getTime() - eventStartMs);
+          return ta - tb;
+        })[0];
 
       if (matchedGame?.bookmakerOdds) {
         for (const bkStr of matchedGame.bookmakerOdds) {
@@ -428,8 +528,10 @@ async function phase3RunModels(token) {
 
   if (predictionsToSave.length > 0) {
     await batchSetDocs(token, 'model_predictions', predictionsToSave);
-    console.log(`✅ Saved ${predictionsToSave.length} model prediction(s) to Firestore.`);
+    console.log(`✅ Saved ${predictionsToSave.length} model prediction(s) to Firestore (preserved ${skippedExisting} graded/frozen).`);
     console.log(`   Signals generated: ELITE: ${signalsSummary['ELITE VALUE']}, STRONG: ${signalsSummary['STRONG VALUE']}, PLAYABLE: ${signalsSummary['PLAYABLE']}`);
+  } else if (skippedExisting > 0) {
+    console.log(`✅ No new predictions to write (preserved ${skippedExisting} graded/frozen).`);
   }
 
   return { totalPredictions: predictionsToSave.length, signalsSummary };
@@ -467,6 +569,15 @@ async function runDailyMasterSync() {
   console.log(`Duration:              ${durationSec}s`);
   console.log(`Games Graded:          ${gradingRes.gradedCount} (${gradingRes.hits} Hits / ${gradingRes.misses} Misses)`);
   console.log(`Odds Synced:           ${oddsRes.totalOddsGames} fixtures`);
+  if (oddsRes.remainingCredits !== null && oddsRes.remainingCredits !== undefined) {
+    console.log(`Odds Credits Left:     ${oddsRes.remainingCredits}`);
+  }
+  if (oddsRes.bySport && Object.keys(oddsRes.bySport).length > 0) {
+    const sportSummary = Object.entries(oddsRes.bySport)
+      .map(([sp, info]) => `${sp}=${info.status}(${info.count})`)
+      .join(', ');
+    console.log(`By Sport:              ${sportSummary}`);
+  }
   console.log(`Predictions Generated: ${modelsRes.totalPredictions}`);
   console.log('================================================================\n');
 }

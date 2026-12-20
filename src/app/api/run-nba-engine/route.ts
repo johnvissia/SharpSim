@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
         // 2. Fetch full schedule and odds
         const [allGames, dailyGames] = await Promise.all([
             fetchEspnSchedule(),
-            resilientGetCollection<DailyGame>('daily_games', 300)
+            resilientGetCollection<DailyGame>('daily_games', 3000)
         ]);
 
         const formatNyDate = (date: Date) => {

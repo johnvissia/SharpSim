@@ -24,8 +24,8 @@ export async function GET(_request: NextRequest) {
             // Admin SDK unavailable or unauthenticated on local dev, use resilient REST API fallback
             console.warn('[model-data] Falling back to Firestore REST API');
             const [dg, pred] = await Promise.all([
-                getRestCollectionDocs<DailyGame>('daily_games', 300).catch(() => []),
-                getRestCollectionDocs('model_predictions', 300).catch(() => [])
+                getRestCollectionDocs<DailyGame>('daily_games', 3000).catch(() => []),
+                getRestCollectionDocs('model_predictions', 3000).catch(() => [])
             ]);
             dailyGames = dg;
             predictions = pred;
