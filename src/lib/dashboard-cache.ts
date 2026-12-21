@@ -96,6 +96,103 @@ const LOGO_SPORTS = [
   'soccer/uefa.champions',
 ];
 
+const LIVE_SCORE_TTL_MS = 60_000; // 60s refresh for live/in-progress games (0 Firestore reads!)
+const LIVE_SCORE_CACHE_KEY = '__statloqLiveEspnScores__';
+
+interface LiveScorePatch {
+  liveScore: { home: number; away: number };
+  statusDetail?: string;
+  statusState?: Game['statusState'];
+  completed: boolean;
+}
+
+function getLiveScoreCache(): Map<string, { expiresAt: number; byId: Map<string, LiveScorePatch> }> {
+  if (!(globalThis as any)[LIVE_SCORE_CACHE_KEY]) {
+    (globalThis as any)[LIVE_SCORE_CACHE_KEY] = new Map();
+  }
+  return (globalThis as any)[LIVE_SCORE_CACHE_KEY];
+}
+
+function hasActiveLiveWindow(games: Game[], now = Date.now()): boolean {
+  return games.some(g => {
+    if (g.completed || g.statusState === 'post') return false;
+    const startMs = new Date(g.startTime || '').getTime();
+    if (!Number.isFinite(startMs)) return false;
+    return startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
+  });
+}
+
+/**
+ * Overlay live scores, clock/status, and final state from free ESPN scoreboards
+ * on top of the cached `snapshots/dashboard` payload.
+ * Makes ZERO Firestore reads and only queries sports with an active game window.
+ */
+async function overlayLiveEspnScores(payload: DashboardPayload): Promise<DashboardPayload> {
+  const now = Date.now();
+  const activeSports = new Set<SportName>();
+  for (const g of payload.games) {
+    if (g.completed || g.statusState === 'post') continue;
+    const startMs = new Date(g.startTime || '').getTime();
+    if (Number.isFinite(startMs) && startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000) {
+      activeSports.add(g.sport);
+    }
+  }
+  if (activeSports.size === 0) return payload;
+
+  const cache = getLiveScoreCache();
+  const mergedPatches = new Map<string, LiveScorePatch>();
+
+  await Promise.allSettled(
+    Array.from(activeSports).map(async sport => {
+      const src = ESPN_SOURCES.find(s => s.sport === sport);
+      if (!src) return;
+
+      const cached = cache.get(sport);
+      if (cached && cached.expiresAt > now) {
+        for (const [id, patch] of cached.byId.entries()) mergedPatches.set(id, patch);
+        return;
+      }
+
+      try {
+        const res = await fetch(`${src.url}?limit=100`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const byId = new Map<string, LiveScorePatch>();
+        for (const ev of data?.events || []) {
+          const comp = ev?.competitions?.[0];
+          if (!comp) continue;
+          const home = comp.competitors?.find((c: any) => c.homeAway === 'home');
+          const away = comp.competitors?.find((c: any) => c.homeAway === 'away');
+          if (!home || !away) continue;
+          const patch: LiveScorePatch = {
+            liveScore: {
+              home: isNaN(parseInt(home.score, 10)) ? 0 : parseInt(home.score, 10),
+              away: isNaN(parseInt(away.score, 10)) ? 0 : parseInt(away.score, 10),
+            },
+            statusDetail: comp.status?.type?.detail,
+            statusState: comp.status?.type?.state,
+            completed: comp.status?.type?.completed ?? comp.status?.type?.state === 'post',
+          };
+          byId.set(String(ev.id), patch);
+          mergedPatches.set(String(ev.id), patch);
+        }
+        cache.set(sport, { expiresAt: now + LIVE_SCORE_TTL_MS, byId });
+      } catch {
+        // Non-fatal: keep snapshot state if ESPN temporarily fails
+      }
+    })
+  );
+
+  if (mergedPatches.size === 0) return payload;
+  return {
+    ...payload,
+    games: payload.games.map(g => {
+      const patch = mergedPatches.get(g.id);
+      return patch ? { ...g, ...patch } : g;
+    }),
+  };
+}
+
 let serverLogoCache: { expiresAt: number; map: Map<string, string> } | null = null;
 let memoryCache: { expiresAt: number; payload: DashboardPayload } | null = null;
 let inFlightPromise: Promise<DashboardPayload> | null = null;
@@ -706,7 +803,8 @@ const fetchDashboardWithNextCache = unstable_cache(
 export async function getCachedDashboardData(): Promise<DashboardPayload> {
   const now = Date.now();
   if (memoryCache && memoryCache.expiresAt > now) {
-    return memoryCache.payload;
+    // Overlay free live ESPN scores (60s cached per sport, 0 Firestore reads!)
+    return overlayLiveEspnScores(memoryCache.payload);
   }
 
   if (inFlightPromise) {
@@ -722,10 +820,10 @@ export async function getCachedDashboardData(): Promise<DashboardPayload> {
         expiresAt: Date.now() + ttl,
         payload,
       };
-      return payload;
+      return overlayLiveEspnScores(payload);
     } catch (err) {
       if (memoryCache) {
-        return { ...memoryCache.payload, stale: true };
+        return { ...(await overlayLiveEspnScores(memoryCache.payload)), stale: true };
       }
       throw err;
     } finally {

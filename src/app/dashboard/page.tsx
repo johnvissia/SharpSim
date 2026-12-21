@@ -282,13 +282,22 @@ export default function DashboardPage() {
     }
   }, []);
 
-  // Load shared dashboard slate from localStorage first (instant render + locked lines),
-  // only calling /api/dashboard once the 15-minute client cache expires.
+  // Load shared dashboard slate from localStorage first (instant render + locked lines).
+  // Uses a 60s refresh window when a game should be live (0 Firestore reads on server!),
+  // and 15m otherwise.
   useEffect(() => {
     let cancelled = false;
     const now = Date.now();
     const persisted = readPersistedDashboardCache();
-    const isFresh = persisted && now - persisted.fetchedAt < CLIENT_CACHE_TTL_MS;
+    const hasActiveGame = Boolean(
+      persisted?.games?.some(g => {
+        if (g.completed || g.statusState === 'post') return false;
+        const startMs = new Date(g.startTime || '').getTime();
+        return Number.isFinite(startMs) && startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
+      })
+    );
+    const effectiveTtl = hasActiveGame ? 60_000 : CLIENT_CACHE_TTL_MS;
+    const isFresh = persisted && now - persisted.fetchedAt < effectiveTtl;
 
     if (persisted) {
       setMergedGames(persisted.games);
