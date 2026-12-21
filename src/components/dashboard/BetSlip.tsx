@@ -10,8 +10,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { X, Ticket, BookOpen } from 'lucide-react';
+import { X, Ticket, BookOpen, TrendingUp } from 'lucide-react';
 import { calculateParlay } from '@/lib/parlay';
+import { americanToDecimal } from '@/context/OddsFormatContext';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
 import { collection, doc, writeBatch, increment } from 'firebase/firestore';
@@ -24,7 +25,15 @@ export function BetSlip() {
   const { formatOdds } = useOddsFormat();
   const [stake, setStake] = useState('');
   const [sportsbook, setSportsbook] = useState('');
+  const [profitBoost, setProfitBoost] = useState('');
   const { toast } = useToast();
+
+  // Clear profit boost if user switches back to Simulation mode
+  useEffect(() => {
+    if (!isRealMoneyMode && profitBoost) {
+      setProfitBoost('');
+    }
+  }, [isRealMoneyMode, profitBoost]);
   const firestore = useFirestore();
   const { user } = useUser();
 
@@ -127,30 +136,51 @@ export function BetSlip() {
   }, [isDragging, handleMouseMove, handleMouseUp]);
 
 
-  const { potentialPayout, combinedOdds } = useMemo(() => {
-    if (picks.length === 0 || !stake) {
-      return { potentialPayout: 0, combinedOdds: 0 };
-    }
-    const stakeNum = parseFloat(stake);
-    if (stakeNum <= 0) {
-      return { potentialPayout: 0, combinedOdds: 0 };
+  const activeBoostPercent = useMemo(() => {
+    if (!isRealMoneyMode || !profitBoost) return 0;
+    const parsed = parseFloat(profitBoost);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(parsed, 500);
+  }, [isRealMoneyMode, profitBoost]);
+
+  const { potentialPayout, combinedOdds, boostedOdds, boostedPayout } = useMemo(() => {
+    if (picks.length === 0) {
+      return { potentialPayout: 0, combinedOdds: 0, boostedOdds: 0, boostedPayout: 0 };
     }
 
-    if (picks.length === 1) {
-      const odds = picks[0].odds;
-      let profit = 0;
-      if (odds > 0) {
-        profit = stakeNum * (odds / 100);
-      } else {
-        profit = stakeNum / (Math.abs(odds) / 100);
-      }
-      return { potentialPayout: stakeNum + profit, combinedOdds: odds };
+    const baseDecimal = picks.reduce((acc, p) => acc * americanToDecimal(p.odds), 1);
+    const toAmerican = (dec: number) =>
+      dec <= 1.0001 ? 0 : dec >= 2 ? Math.round((dec - 1) * 100) : Math.round(-100 / (dec - 1));
+
+    const baseAmerican = picks.length === 1 ? picks[0].odds : toAmerican(baseDecimal);
+    const boostMult = 1 + activeBoostPercent / 100;
+    const boostedDec = 1 + (baseDecimal - 1) * boostMult;
+    const boostedAmerican = activeBoostPercent > 0 ? toAmerican(boostedDec) : baseAmerican;
+
+    const stakeNum = parseFloat(stake || '0');
+    if (!Number.isFinite(stakeNum) || stakeNum <= 0) {
+      return {
+        potentialPayout: 0,
+        combinedOdds: baseAmerican,
+        boostedOdds: boostedAmerican,
+        boostedPayout: 0,
+      };
     }
 
-    const oddsArray = picks.map(p => p.odds);
-    const { potentialPayout, americanOdds } = calculateParlay(stakeNum, oddsArray);
-    return { potentialPayout, combinedOdds: americanOdds };
-  }, [picks, stake]);
+    const basePayout =
+      picks.length === 1
+        ? stakeNum * baseDecimal
+        : calculateParlay(stakeNum, picks.map(p => p.odds)).potentialPayout;
+    const baseProfit = basePayout - stakeNum;
+    const finalPayout = activeBoostPercent > 0 ? stakeNum + baseProfit * boostMult : basePayout;
+
+    return {
+      potentialPayout: basePayout,
+      combinedOdds: baseAmerican,
+      boostedOdds: boostedAmerican,
+      boostedPayout: finalPayout,
+    };
+  }, [picks, stake, activeBoostPercent]);
 
   const handlePlaceBet = async () => {
     if (!user || !firestore || !stake) {
@@ -243,11 +273,15 @@ export function BetSlip() {
           matchup: pick.game.homeTeam && pick.game.awayTeam ? `${pick.game.awayTeam.name} @ ${pick.game.homeTeam.name}` : pick.pick,
           commenceTime: pick.game.startTime,
           stake: stakeNum,
-          odds: pick.odds,
-          potentialWinnings: potentialPayout,
+          odds: activeBoostPercent > 0 ? boostedOdds : pick.odds,
+          potentialWinnings: activeBoostPercent > 0 ? boostedPayout : potentialPayout,
           status: 'pending' as const,
           placedAt: new Date().toISOString(),
+          isRealMoney: isRealMoneyMode,
           ...(isRealMoneyMode && sportsbook ? { sportsbook } : {}),
+          ...(activeBoostPercent > 0
+            ? { profitBoostPercent: activeBoostPercent, originalOdds: pick.odds }
+            : {}),
         };
 
         if (pick.betType === 'player_prop') {
@@ -305,12 +339,16 @@ export function BetSlip() {
           betType: 'parlay',
           pick: `${picks.length}-Leg Parlay`,
           stake: stakeNum,
-          odds: combinedOdds,
-          potentialWinnings: potentialPayout,
+          odds: activeBoostPercent > 0 ? boostedOdds : combinedOdds,
+          potentialWinnings: activeBoostPercent > 0 ? boostedPayout : potentialPayout,
           status: 'pending',
           placedAt: new Date().toISOString(),
           legs: parlayLegs,
+          isRealMoney: isRealMoneyMode,
           ...(isRealMoneyMode && sportsbook ? { sportsbook } : {}),
+          ...(activeBoostPercent > 0
+            ? { profitBoostPercent: activeBoostPercent, originalOdds: combinedOdds }
+            : {}),
         };
       }
 
@@ -361,10 +399,13 @@ export function BetSlip() {
 
       toast({
         title: 'Bet Placed!',
-        description: `You wagered ${stakeNum.toFixed(2)} coins. Good luck!`,
+        description: isRealMoneyMode
+          ? `Logged $${stakeNum.toFixed(2)} live bet${sportsbook ? ` on ${sportsbook}` : ''}${activeBoostPercent > 0 ? ` (+${activeBoostPercent}% boost)` : ''}.`
+          : `You wagered ${stakeNum.toFixed(2)} coins. Good luck!`,
       });
       setStake('');
       setSportsbook('');
+      setProfitBoost('');
       clearPicks();
     } catch (error: any) {
       console.error('Failed to place bet:', error);
@@ -455,7 +496,20 @@ export function BetSlip() {
           {picks.length > 1 && (
             <div className="flex justify-between items-center text-sm">
               <span className="text-muted-foreground">{picks.length}-Leg Parlay</span>
-              <span className="font-bold font-mono tabular-nums">{formatOdds(combinedOdds)}</span>
+              <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                {activeBoostPercent > 0 ? (
+                  <>
+                    <span className="text-xs text-slate-500 line-through">
+                      {formatOdds(combinedOdds)}
+                    </span>
+                    <span className="font-bold text-emerald-400">
+                      {formatOdds(boostedOdds)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-bold">{formatOdds(combinedOdds)}</span>
+                )}
+              </div>
             </div>
           )}
           <div className="space-y-2">
@@ -505,11 +559,79 @@ export function BetSlip() {
               </Select>
             </div>
           )}
+          {isRealMoneyMode && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="profit-boost" className="flex items-center gap-1.5">
+                  <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+                  Profit Boost
+                </Label>
+                {activeBoostPercent > 0 && picks.length === 1 && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums">
+                    <span className="text-slate-500 line-through">{formatOdds(combinedOdds)}</span>
+                    <span className="font-semibold text-emerald-400">{formatOdds(boostedOdds)}</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center bg-slate-900 border border-slate-700/50 rounded-md p-0.5 flex-1">
+                  {[
+                    { label: 'Off', value: '' },
+                    { label: '25%', value: '25' },
+                    { label: '30%', value: '30' },
+                    { label: '50%', value: '50' },
+                  ].map(opt => {
+                    const active = (opt.value === '' && !profitBoost) || profitBoost === opt.value;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => setProfitBoost(opt.value)}
+                        className={cn(
+                          'flex-1 px-1.5 py-1 rounded text-[11px] font-semibold tabular-nums transition-colors',
+                          active
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="relative w-16 shrink-0">
+                  <Input
+                    id="profit-boost"
+                    type="number"
+                    min="0"
+                    max="500"
+                    step="1"
+                    placeholder="0"
+                    value={profitBoost}
+                    onChange={e => setProfitBoost(e.target.value)}
+                    className="h-8 pl-2 pr-5 text-right text-xs font-mono tabular-nums bg-slate-900 border-slate-700/50 focus-visible:ring-1 focus-visible:ring-emerald-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  />
+                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-slate-500">
+                    %
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="flex justify-between items-center text-sm font-semibold">
             <span className="text-muted-foreground">To Win</span>
-            <span className="font-bold text-brand-400">
-              {potentialPayout.toFixed(2)} {isRealMoneyMode ? '' : 'coins'}
-            </span>
+            <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+              {activeBoostPercent > 0 && potentialPayout > 0 && (
+                <span className="text-xs font-normal text-slate-500 line-through">
+                  ${potentialPayout.toFixed(2)}
+                </span>
+              )}
+              <span className={cn('font-bold', activeBoostPercent > 0 ? 'text-emerald-400' : 'text-brand-400')}>
+                {isRealMoneyMode
+                  ? `$${(activeBoostPercent > 0 ? boostedPayout : potentialPayout).toFixed(2)}`
+                  : `${potentialPayout.toFixed(2)} coins`}
+              </span>
+            </div>
           </div>
           <Button
             className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"

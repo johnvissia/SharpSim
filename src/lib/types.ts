@@ -79,7 +79,11 @@ export interface ParlayLeg {
   betType: 'moneyline' | 'spread' | 'total' | 'player_prop';
   odds: number;
   status: 'pending' | 'won' | 'lost' | 'push'; // Individual leg status
+  legStatus?: 'pending' | 'won' | 'lost' | 'push' | 'void';
   sport: SportName;
+  espnEventId?: string;
+  finalScore?: string;
+  settledAt?: string;
   // Player prop specific fields
   playerId?: string;
   playerName?: string;
@@ -129,17 +133,24 @@ export interface UserBet {
   stake: number;
   odds: number;
   potentialWinnings: number;
+  payout?: number;
   status: 'pending' | 'won' | 'lost' | 'push';
   placedAt: string; // ISO 8601 string
   commenceTime?: string; // ISO 8601 string
+  settledAt?: string; // ISO 8601 string
+  espnEventId?: string;
+  finalScore?: string;
   legs?: ParlayLeg[];
   // Player prop specific fields
   playerId?: string;
   playerName?: string;
   market?: string;
   line?: number;
-  // Real money tracking
+  // Real money vs simulation mode tracking
+  isRealMoney?: boolean;
   sportsbook?: string;
+  profitBoostPercent?: number;
+  originalOdds?: number;
 };
 
 export interface DailyGame {

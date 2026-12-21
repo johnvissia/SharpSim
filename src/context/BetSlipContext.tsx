@@ -21,6 +21,7 @@ export interface BetSlipPick {
 interface BetSlipContextType {
   picks: BetSlipPick[];
   addPick: (pick: Omit<BetSlipPick, 'id'>) => void;
+  addPicks: (newPicks: Omit<BetSlipPick, 'id'>[]) => void;
   removePick: (pickId: string) => void;
   updatePickOdds: (pickId: string, odds: number) => void;
   clearPicks: () => void;
@@ -49,6 +50,19 @@ export const BetSlipProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
+  const addPicks = (newPicks: Omit<BetSlipPick, 'id'>[]) => {
+    setPicks(currentPicks => {
+      let next = [...currentPicks];
+      for (const newPick of newPicks) {
+        const pickId = `${newPick.marketId}-${newPick.pick.replace(/\s/g, '')}`;
+        if (next.some(p => p.id === pickId)) continue;
+        next = next.filter(p => p.marketId !== newPick.marketId);
+        next.push({ ...newPick, id: pickId });
+      }
+      return next;
+    });
+  };
+
   const removePick = (pickId: string) => {
     setPicks(currentPicks => currentPicks.filter(p => p.id !== pickId));
   };
@@ -66,6 +80,7 @@ export const BetSlipProvider = ({ children }: { children: ReactNode }) => {
   const value = useMemo(() => ({
     picks,
     addPick,
+    addPicks,
     removePick,
     updatePickOdds,
     clearPicks,

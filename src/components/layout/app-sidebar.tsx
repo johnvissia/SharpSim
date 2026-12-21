@@ -20,7 +20,6 @@ import {
   BrainCircuit,
   Database,
   History,
-  Target,
   UserRound,
 } from 'lucide-react';
 import { Logo } from '@/components/shared/logo';
@@ -34,7 +33,6 @@ const navItems = [
   { href: '/data', label: 'Data', icon: Database },
   { href: '/accuracy', label: 'Accuracy', icon: History },
   { href: '/player-props', label: 'Props', icon: UserRound },
-  { href: '/prop-hub', label: 'Prop Hub', icon: Target },
   { href: '/store', label: 'Store', icon: Store },
   { href: '/coaching', label: 'Coaching (To Be Continued)', icon: GraduationCap },
 ];

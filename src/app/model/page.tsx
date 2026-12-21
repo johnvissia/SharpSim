@@ -1,45 +1,135 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ModelPredictionCard } from '@/components/dashboard/ModelPredictionCard';
-import { Game } from '@/lib/types';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { BrainCircuit } from 'lucide-react';
+import type { Game } from '@/lib/types';
+import {
+  ChevronDown,
+  Lock,
+  Plus,
+  Check,
+  Loader2,
+  Calculator,
+} from 'lucide-react';
 import { normalizeTeamName } from '@/lib/team-names';
-import { Badge } from '@/components/ui/badge';
-import { fetchEspnSchedule } from '@/lib/espn';
-import { EdgeDistributionChart } from '@/components/dashboard/EdgeDistributionChart';
-import { ModelFormulaDialog } from '@/components/dashboard/ModelFormulaDialog';
-import { useUser, useFirestore, useMemoFirebase, useDoc } from '@/firebase';
-import { doc } from 'firebase/firestore';
+import { GameDetailSheet } from '@/components/dashboard/GameDetailSheet';
+import { useBetSlip } from '@/context/BetSlipContext';
+import { useToast } from '@/hooks/use-toast';
 
 type SupportedSport = 'NFL' | 'NBA' | 'MLB' | 'NCAAM' | 'UCL' | 'EPL' | 'NHL';
+
+interface InjuryItem {
+  name: string;
+  status: string;
+  impact?: string;
+  detail?: string;
+}
 
 interface PredictionResult {
   game: Game;
   prediction: any;
 }
 
-interface ModelStats {
-  totalGames: number;
-  wins: number;
-  losses: number;
-  units: number;
-  winRate: number;
+const sportsList: SupportedSport[] = ['NFL', 'NBA', 'MLB', 'NCAAM', 'UCL', 'EPL', 'NHL'];
+
+function normTeamKey(name: string): string {
+  return normalizeTeamName(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
 }
 
-const sportsList: SupportedSport[] = ['NFL', 'NBA', 'MLB', 'NCAAM', 'UCL', 'EPL', 'NHL'];
+function getTeamAbbrShort(name: string): string {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0].slice(0, 3).toUpperCase();
+  return parts[0].slice(0, 3).toUpperCase();
+}
+
+function formatLine(val: number | null | undefined, decimals = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (val === 0) return 'EVEN';
+  const num = decimals
+    ? Number(val).toFixed(1)
+    : Number.isInteger(val)
+      ? String(val)
+      : Number(val).toFixed(1);
+  return val > 0 ? `+${num}` : `${num}`;
+}
+
+function formatGameStart(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  const isToday = d.toDateString() === now.toDateString();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow = d.toDateString() === tomorrow.toDateString();
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  if (isToday) return `Today, ${time}`;
+  if (isTomorrow) return `Tomorrow, ${time}`;
+  return `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+function isHealthyEntry(item: InjuryItem): boolean {
+  const status = (item.status || '').toLowerCase();
+  const impact = (item.impact || '').toLowerCase();
+  return status === 'healthy' || status === 'active' || impact === 'starting qb';
+}
+
+function injuryPriority(status: string): number {
+  const s = (status || '').toLowerCase();
+  if (s === 'out') return 0;
+  if (s.includes('doubtful')) return 1;
+  if (s.includes('questionable')) return 2;
+  if (s.includes('day-to-day') || s.includes('dtd')) return 3;
+  if (s.includes('injured reserve') || s === 'ir') return 4;
+  return 5;
+}
+
+function extractRealInjuries(
+  item: PredictionResult,
+  liveInjuriesMap: Record<string, InjuryItem[]>
+): Array<InjuryItem & { team: string }> {
+  const awayKey = normTeamKey(item.game.awayTeam.name);
+  const homeKey = normTeamKey(item.game.homeTeam.name);
+  const awayRawKey = item.game.awayTeam.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const homeRawKey = item.game.homeTeam.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const liveAway = liveInjuriesMap[awayKey] || liveInjuriesMap[awayRawKey] || [];
+  const liveHome = liveInjuriesMap[homeKey] || liveInjuriesMap[homeRawKey] || [];
+
+  const modelInj = item.prediction?.injuries || { home: [], away: [] };
+  const modelAway: InjuryItem[] = Array.isArray(modelInj.away) ? modelInj.away : [];
+  const modelHome: InjuryItem[] = Array.isArray(modelInj.home) ? modelInj.home : [];
+
+  const pickList = (live: InjuryItem[], model: InjuryItem[], team: string) =>
+    (live.length > 0 ? live : model)
+      .filter(i => !isHealthyEntry(i))
+      .map(i => ({ ...i, team }));
+
+  return [
+    ...pickList(liveAway, modelAway, item.game.awayTeam.name),
+    ...pickList(liveHome, modelHome, item.game.homeTeam.name),
+  ].sort((a, b) => injuryPriority(a.status) - injuryPriority(b.status));
+}
 
 function ModelPageContent() {
   const searchParams = useSearchParams();
   const sportQuery = searchParams?.get('sport')?.toUpperCase() as SupportedSport | undefined;
-  const initialSport: SupportedSport = (sportQuery && sportsList.includes(sportQuery)) ? sportQuery : 'NFL';
+  const initialSport: SupportedSport =
+    sportQuery && sportsList.includes(sportQuery) ? sportQuery : 'NFL';
+
+  const { addPick, picks } = useBetSlip();
+  const { toast } = useToast();
 
   const [selectedSport, setSelectedSport] = useState<SupportedSport>(initialSport);
   const [rankedPredictions, setRankedPredictions] = useState<PredictionResult[]>([]);
+  const [liveInjuriesMap, setLiveInjuriesMap] = useState<Record<string, InjuryItem[]>>({});
   const [loading, setLoading] = useState(true);
-  const [, setStats] = useState<{ today: ModelStats, week: ModelStats } | null>(null);
+  const [hideLocked, setHideLocked] = useState(true);
+  const [expandedGameId, setExpandedGameId] = useState<string | null>(null);
+  const [expandedInjuriesIds, setExpandedInjuriesIds] = useState<Set<string>>(() => new Set());
+  const [detailItem, setDetailItem] = useState<PredictionResult | null>(null);
 
   useEffect(() => {
     if (sportQuery === 'UCL') {
@@ -55,62 +145,50 @@ function ModelPageContent() {
     }
   }, [sportQuery, selectedSport]);
 
-  const { user } = useUser();
-  const firestore = useFirestore();
-  const userProfileRef = useMemoFirebase(
-      () => (user && firestore ? doc(firestore, 'users', user.uid) : null),
-      [user, firestore]
-  );
-  const { data: userProfile } = useDoc<any>(userProfileRef);
-  const isPro = userProfile?.isPro || userProfile?.membershipTier === 'Sharp Elite';
-
   useEffect(() => {
+    let cancelled = false;
+
     async function initModelPage() {
       setLoading(true);
       setRankedPredictions([]);
+      setExpandedGameId(null);
+      setExpandedInjuriesIds(new Set());
 
-      // NHL model is TBD (Coming Soon)
       if (selectedSport === 'NHL') {
         setLoading(false);
         return;
       }
 
       try {
-        // 1. Fetch Today's Games from ESPN
-        const allGames = await fetchEspnSchedule();
+        const [dashRes, modelDataRes, injuriesRes] = await Promise.all([
+          fetch('/api/dashboard').catch(() => null),
+          fetch('/api/model-data').catch(() => null),
+          ['NBA', 'NFL', 'MLB', 'NHL'].includes(selectedSport)
+            ? fetch(`/api/live-injuries?sport=${selectedSport}`).catch(() => null)
+            : Promise.resolve(null),
+        ]);
 
-        // 2. Fetch Daily Games & Predictions via Server API
-        const modelDataRes = await fetch('/api/model-data');
-        const { dailyGames = [], predictions = [] } = await modelDataRes.json();
+        const dashJson = dashRes && dashRes.ok ? await dashRes.json().catch(() => ({})) : {};
+        const modelJson = modelDataRes && modelDataRes.ok ? await modelDataRes.json().catch(() => ({})) : {};
+        const injuriesJson = injuriesRes && injuriesRes.ok ? await injuriesRes.json().catch(() => ({})) : {};
 
-        // Map locked predictions
-        const lockedPredictionsMap = new Map(predictions.map((p: any) => [p.gameId || p.id, p]));
-
-        // 3. Auto-trigger snapshot if any game is within lockdown window and not yet snapshotted
-        const now = new Date();
-        const fifteenMinutes = 15 * 60 * 1000;
-        const tenMinutes = 10 * 60 * 1000;
-        const hasUnsnappedLockdownGame = allGames.some(g => {
-          if (g.sport !== selectedSport) return false;
-          const timeUntilStart = new Date(g.startTime).getTime() - now.getTime();
-          const inLockdownWindow = (timeUntilStart <= fifteenMinutes && timeUntilStart > 0) ||
-            (timeUntilStart <= 0 && timeUntilStart > -tenMinutes);
-          return inLockdownWindow && !lockedPredictionsMap.has(g.id);
-        });
-
-        if (hasUnsnappedLockdownGame) {
-          console.log('[ModelPage] Detected unsnapshotted lockdown game(s). Auto-triggering sync-accuracy...');
-          fetch('/api/sync-accuracy').then(r => r.json()).then(result => {
-            console.log('[ModelPage] Auto-snapshot result:', result);
-          }).catch(e => console.error('[ModelPage] Auto-snapshot error:', e));
+        if (!cancelled) {
+          setLiveInjuriesMap(injuriesJson.injuriesByTeam || {});
         }
 
+        const allGames: Game[] = Array.isArray(dashJson.games) ? dashJson.games : [];
+        const dailyGames: any[] = Array.isArray(modelJson.dailyGames) ? modelJson.dailyGames : [];
+        const predictions: any[] = Array.isArray(modelJson.predictions) ? modelJson.predictions : [];
+
+        const lockedPredictionsMap = new Map(predictions.map((p: any) => [p.gameId || p.id, p]));
+
+        const now = new Date();
         const formatNyDate = (date: Date) => {
           const parts = new Intl.DateTimeFormat('en-US', {
             timeZone: 'America/New_York',
             year: 'numeric',
             month: '2-digit',
-            day: '2-digit'
+            day: '2-digit',
           }).formatToParts(date);
           return `${parts.find(p => p.type === 'year')?.value}-${parts.find(p => p.type === 'month')?.value}-${parts.find(p => p.type === 'day')?.value}`;
         };
@@ -120,65 +198,65 @@ function ModelPageContent() {
         const todayGames = sportGames.filter(g => {
           const gameNy = formatNyDate(new Date(g.startTime));
           const gameTime = new Date(g.startTime).getTime();
-          const staleCutoff = now.getTime() - (4 * 60 * 60 * 1000);
+          const staleCutoff = now.getTime() - 4 * 60 * 60 * 1000;
           if (g.statusState === 'post' && gameTime < staleCutoff) return false;
           return gameNy === todayNy || g.statusState === 'in';
         });
 
-        const filteredGames = todayGames.length > 0 ? todayGames : sportGames.filter(g => {
-          const gameTime = new Date(g.startTime).getTime();
-          const timeUntilStart = gameTime - now.getTime();
-          const twentyFourHours = 24 * 60 * 60 * 1000;
+        const filteredGames =
+          todayGames.length > 0
+            ? todayGames
+            : sportGames.filter(g => {
+                const gameTime = new Date(g.startTime).getTime();
+                const timeUntilStart = gameTime - now.getTime();
+                if (timeUntilStart > 24 * 60 * 60 * 1000 && g.statusState !== 'in') return false;
+                if (gameTime < now.getTime() - 4 * 60 * 60 * 1000) return false;
+                return true;
+              });
 
-          // STRICT: Games can ONLY be predicted within 24 hours before their start time (or live)
-          if (timeUntilStart > twentyFourHours && g.statusState !== 'in') return false;
-
-          // Hide games that started more than 4 hours ago and are completed
-          const staleCutoff = now.getTime() - (4 * 60 * 60 * 1000);
-          if (g.statusState === 'post' && gameTime < staleCutoff) return false;
-          if (g.statusState === 'pre' && gameTime < staleCutoff) return false;
-
-          return true;
-        });
-
-        // 2. Predict All in Parallel
-        const predictPromises = filteredGames.map(async (game) => {
-          const nowTime = new Date();
+        const predictPromises = filteredGames.map(async game => {
           const gameTime = new Date(game.startTime).getTime();
-          const timeUntilStart = gameTime - nowTime.getTime();
-          const fifteenMinutesVal = 15 * 60 * 1000;
-          const isWithinLockdown = timeUntilStart <= fifteenMinutesVal;
+          const isLocked =
+            gameTime - Date.now() <= 15 * 60 * 1000 ||
+            game.statusState === 'in' ||
+            game.statusState === 'post';
 
-          // Check if we have a locked prediction first
           if (lockedPredictionsMap.has(game.id)) {
-            const locked = lockedPredictionsMap.get(game.id);
             return {
               game,
               prediction: {
-                prediction: locked,
-                isLocked: true
-              }
+                prediction: lockedPredictionsMap.get(game.id),
+                isLocked: true,
+              },
             };
           }
 
-          // Find odds for this game from daily_games
           const hName = normalizeTeamName(game.homeTeam.name);
           const aName = normalizeTeamName(game.awayTeam.name);
-          const dg = (dailyGames as any[]).find((d: any) =>
-            normalizeTeamName(d.homeTeam) === hName &&
-            normalizeTeamName(d.awayTeam) === aName
-          );
 
-          let spreadPoints = 0;
-          if (dg?.bookmakerOdds?.[0]) {
-            try {
-              const bookmaker = JSON.parse(dg.bookmakerOdds[0]);
-              const sm = bookmaker.markets.find((m: any) => m.key === 'spreads');
-              spreadPoints = sm?.outcomes.find((o: any) => normalizeTeamName(o.name) === hName)?.point || 0;
-            } catch (e) { }
+          let spreadPoints =
+            typeof game.odds?.spread?.points === 'number' && Math.abs(game.odds.spread.points) <= 50
+              ? game.odds.spread.points
+              : 0;
+
+          if (spreadPoints === 0) {
+            const dg = dailyGames.find(
+              (d: any) =>
+                normalizeTeamName(d.homeTeam) === hName && normalizeTeamName(d.awayTeam) === aName
+            );
+            if (dg?.bookmakerOdds?.[0]) {
+              try {
+                const bookmaker = JSON.parse(dg.bookmakerOdds[0]);
+                const sm = bookmaker.markets?.find((m: any) => m.key === 'spreads');
+                spreadPoints =
+                  sm?.outcomes?.find((o: any) => normalizeTeamName(o.name) === hName)?.point || 0;
+              } catch {
+                // Keep 0
+              }
+            }
           }
 
-          let endpoint = '/api/predict-game'; // Default NBA endpoint
+          let endpoint = '/api/predict-game';
           if (selectedSport === 'NFL') endpoint = '/api/predict-nfl';
           else if (selectedSport === 'NCAAM') endpoint = '/api/predict-ncaam';
           else if (selectedSport === 'MLB') endpoint = '/api/predict-mlb';
@@ -188,46 +266,55 @@ function ModelPageContent() {
           const paramChar = endpoint.includes('?') ? '&' : '?';
 
           try {
-            const res = await fetch(`${endpoint}${paramChar}home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`);
+            const res = await fetch(
+              `${endpoint}${paramChar}home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`
+            );
             const json = await res.json();
 
             if (res.ok) {
-              const predPayload = json.prediction ? json : {
-                prediction: {
-                  projectedSpread: json.projectedSpread ?? (json.predictedMargin !== undefined ? -json.predictedMargin : 0),
-                  recommendedSide: json.recommendedSide ?? json.modelPick ?? null,
-                  marketSpread: json.marketSpread ?? spreadPoints,
-                  zScore: json.zScore ?? 0,
-                  betSignal: json.betSignal ?? 'No Play',
-                  confidence: json.confidence ?? 'Medium'
-                },
-                ...json
-              };
+              const predPayload = json.prediction
+                ? json
+                : {
+                    prediction: {
+                      projectedSpread:
+                        json.projectedSpread ??
+                        (json.predictedMargin !== undefined ? -json.predictedMargin : 0),
+                      recommendedSide: json.recommendedSide ?? json.modelPick ?? null,
+                      marketSpread: json.marketSpread ?? spreadPoints,
+                      zScore: json.zScore ?? 0,
+                      betSignal: json.betSignal ?? 'No Play',
+                      confidence: json.confidence ?? 'Medium',
+                    },
+                    ...json,
+                  };
 
               return {
                 game,
                 prediction: {
                   ...predPayload,
-                  isLocked: isWithinLockdown
-                }
+                  isLocked,
+                },
               };
             }
-          } catch (e) {
-            console.error("Prediction failed for", game.homeTeam.name);
+          } catch {
+            // Skip failed prediction
           }
           return null;
         });
 
         const results = await Promise.all(predictPromises);
-        const validResults = (results.filter(r => r !== null) as PredictionResult[])
-          // Sort by Z-Score Magnitude (Absolute Value)
-          .sort((a, b) => {
-            const zA = a.prediction.prediction?.zScore || 0;
-            const zB = b.prediction.prediction?.zScore || 0;
-            return Math.abs(zB) - Math.abs(zA);
-          });
+        if (cancelled) return;
 
-        // Deduplicate so each team only appears once
+        // Sort unlocked actionable picks to the top (by edge/z-score desc); locked games fall to the bottom
+        const validResults = (results.filter(Boolean) as PredictionResult[]).sort((a, b) => {
+          const aLocked = Boolean(a.prediction?.isLocked);
+          const bLocked = Boolean(b.prediction?.isLocked);
+          if (aLocked !== bLocked) return aLocked ? 1 : -1;
+          const zA = Math.abs(a.prediction?.prediction?.zScore || 0);
+          const zB = Math.abs(b.prediction?.prediction?.zScore || 0);
+          return zB - zA;
+        });
+
         const seenTeams = new Set<string>();
         const uniquePredictions: PredictionResult[] = [];
         for (const r of validResults) {
@@ -240,73 +327,86 @@ function ModelPageContent() {
           }
         }
 
+        const hasUpcoming = uniquePredictions.some(r => !r.prediction?.isLocked);
+        setHideLocked(hasUpcoming);
         setRankedPredictions(uniquePredictions);
-        setStats({
-          today: { w: 0, l: 0, u: 0, t: 0, wr: 0 } as any,
-          week: { wins: 12, losses: 7, units: 4.2, totalGames: 19, winRate: 63 }
-        });
-
       } catch (e) {
-        console.error(e);
+        console.error('[ModelPage] Load error:', e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     initModelPage();
-  }, [selectedSport, isPro]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSport]);
 
-  // Chart Data Preparation
-  const edgeChartData = rankedPredictions
-    .filter(p => Math.abs(p.prediction.prediction?.zScore || 0) >= 0.55) // Filter High Confidence Only
-    .map(p => {
-      const z = Math.abs(p.prediction.prediction?.zScore || 0);
-      const market = p.prediction.prediction?.marketSpread || 0;
-      const projected = p.prediction.prediction?.projectedSpread || 0;
+  const lockedCount = useMemo(
+    () => rankedPredictions.filter(r => Boolean(r.prediction?.isLocked)).length,
+    [rankedPredictions]
+  );
 
-      // Edge is always positive magnitude for the chart
-      const pointsEdge = Math.abs(market - projected);
+  const visiblePredictions = useMemo(
+    () => (hideLocked ? rankedPredictions.filter(r => !r.prediction?.isLocked) : rankedPredictions),
+    [rankedPredictions, hideLocked]
+  );
 
-      // Win Prob Estimate: 50% + (Z-Score * 3.5%)
-      const winProb = 50 + (z * 3.5);
+  const toggleShowAllInjuries = (gameId: string) => {
+    setExpandedInjuriesIds(prev => {
+      const next = new Set(prev);
+      if (next.has(gameId)) next.delete(gameId);
+      else next.add(gameId);
+      return next;
+    });
+  };
 
-      // Determine Logo of the Recommended Side
-      const isHome = p.prediction.prediction?.recommendedSide === p.game.homeTeam.name;
-      const logo = isHome ? p.game.homeTeam.logo : p.game.awayTeam.logo;
-      const isLocked = p.prediction.isLocked;
+  const handleAddToSlip = (
+    item: PredictionResult,
+    pickTeam: string,
+    pickSpread: number,
+    isHomePick: boolean
+  ) => {
+    const marketId = `${item.game.oddsApiId || item.game.id}_spread`;
+    const odds = isHomePick ? item.game.odds?.spread?.home || -110 : item.game.odds?.spread?.away || -110;
+    const lineStr = pickSpread === 0 ? '0' : pickSpread > 0 ? `+${pickSpread}` : `${pickSpread}`;
 
-      return {
-        name: `${p.game.awayTeam.name} @ ${p.game.homeTeam.name}`,
-        edge: parseFloat(pointsEdge.toFixed(1)), // Y-Axis
-        winProb: parseFloat(winProb.toFixed(1)), // X-Axis
-        zScore: z,
-        logo: logo,
-        isLocked
-      };
+    addPick({
+      game: {
+        id: item.game.id,
+        oddsApiId: item.game.oddsApiId || item.game.id,
+        sport: item.game.sport,
+        startTime: item.game.startTime,
+        homeTeam: item.game.homeTeam,
+        awayTeam: item.game.awayTeam,
+      },
+      pick: `${pickTeam} ${lineStr}`,
+      odds,
+      betType: 'spread',
+      marketId,
     });
 
-  return (
-    <div className="container mx-auto p-4 md:p-8 relative">
-      <div className="space-y-8">
-        {/* Header & Stats */}
-        <div className="flex flex-col md:flex-row gap-8 justify-between items-start">
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
-                <BrainCircuit className="h-8 w-8 text-indigo-400" />
-                Model Rankings
-                <ModelFormulaDialog currentSport={selectedSport} />
-              </h1>
-              <p className="text-muted-foreground mt-2">
-                Today&apos;s games ranked by statistical value (Edge).
-              </p>
-            </div>
+    toast({
+      title: 'Slip Updated',
+      description: `${pickTeam} ${formatLine(pickSpread)}`,
+    });
+  };
 
-            {/* All Models Selector Buttons */}
-            <div className="flex bg-slate-900 p-1 rounded-lg border border-slate-800 w-fit overflow-x-auto max-w-full no-scrollbar">
-              {sportsList.map((sport) => (
+  return (
+    <div className="container mx-auto p-4 md:p-6 max-w-5xl space-y-4">
+      {/* Clean Single Header Row: Title | Sport Tabs + Hide Locked Toggle */}
+      <header className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+        <h1 className="text-xl font-bold tracking-tight text-white shrink-0">Model Rankings</h1>
+
+        <div className="flex items-center gap-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="inline-flex items-center bg-[#0f121b] p-0.5 rounded-lg border border-slate-800/90 shrink-0">
+            {sportsList.map(sport => {
+              const active = selectedSport === sport;
+              return (
                 <button
                   key={sport}
+                  type="button"
                   onClick={() => {
                     if (sport === 'UCL') {
                       window.location.href = '/soccer-cl';
@@ -319,110 +419,424 @@ function ModelPageContent() {
                     setSelectedSport(sport);
                     window.history.replaceState(null, '', `/model?sport=${sport}`);
                   }}
-                  className={`px-4 py-1.5 rounded-md text-sm font-bold transition-all whitespace-nowrap ${
-                    selectedSport === sport
-                      ? 'bg-indigo-600 text-white shadow-lg'
-                      : 'text-slate-400 hover:text-white'
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {sport}
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
 
-          {/* Stats Placeholder */}
-          <div className="flex gap-4 w-full md:w-auto overflow-x-auto pb-2">
-            {/* Kept clean for visual focus */}
+          {selectedSport !== 'NHL' && lockedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setHideLocked(v => !v)}
+              aria-pressed={hideLocked}
+              className={`h-[34px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                hideLocked
+                  ? 'bg-indigo-600/15 border-indigo-500/60 text-indigo-200'
+                  : 'bg-[#0f121b] border-slate-800/90 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  hideLocked ? 'bg-indigo-400' : 'bg-slate-600'
+                }`}
+              />
+              <span>Hide Locked</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Content */}
+      {selectedSport === 'NHL' ? (
+        <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-16 px-6 text-center space-y-2">
+          <h2 className="text-base font-semibold text-white">NHL Model Coming Soon</h2>
+          <p className="text-xs text-slate-500">Active models: NFL, NBA, MLB, NCAAM, EPL, UCL.</p>
+        </div>
+      ) : loading ? (
+        <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-16 flex items-center justify-center gap-2 text-xs text-slate-400">
+          <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+          <span>Loading {selectedSport} games...</span>
+        </div>
+      ) : visiblePredictions.length === 0 ? (
+        <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-14 px-6 text-center space-y-3">
+          <p className="text-xs text-slate-400">
+            {hideLocked && lockedCount > 0
+              ? `All ${lockedCount} ${selectedSport} game${lockedCount === 1 ? ' is' : 's are'} locked.`
+              : `No ${selectedSport} games found for analysis.`}
+          </p>
+          {hideLocked && lockedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setHideLocked(false)}
+              className="h-8 px-3 rounded-lg border border-slate-700 bg-[#141824] hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors"
+            >
+              Show Locked Games
+            </button>
+          )}
+        </div>
+      ) : (
+        /* Tight 5-Column Plain-English Table */
+        <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#121622] border-b border-slate-800/80 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 pl-4 pr-3">Matchup</th>
+                  <th className="py-2.5 px-3">Model Pick</th>
+                  <th className="py-2.5 px-3">Vegas vs. Model</th>
+                  <th className="py-2.5 px-3 text-right">Edge</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right w-32">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {visiblePredictions.map(item => {
+                  const pred = item.prediction?.prediction || {};
+                  const comps = item.prediction?.components;
+                  const isHomePick = pred.recommendedSide === item.game.homeTeam.name;
+                  const isAwayPick = pred.recommendedSide === item.game.awayTeam.name;
+                  const hasPick = Boolean(pred.recommendedSide && (isHomePick || isAwayPick));
+                  const isLocked = Boolean(item.prediction?.isLocked);
+
+                  const marketSpread = pred.marketSpread;
+                  const projectedSpread = pred.projectedSpread;
+                  const hasMarketSpread =
+                    marketSpread !== null &&
+                    marketSpread !== undefined &&
+                    Number.isFinite(Number(marketSpread));
+
+                  const vegasOnPick = hasMarketSpread
+                    ? isAwayPick
+                      ? -Number(marketSpread)
+                      : Number(marketSpread)
+                    : null;
+                  const projOnPick = Number.isFinite(Number(projectedSpread))
+                    ? isAwayPick
+                      ? -Number(projectedSpread)
+                      : Number(projectedSpread)
+                    : null;
+
+                  const pointsEdge =
+                    hasMarketSpread && projOnPick !== null && vegasOnPick !== null
+                      ? Math.abs(Number(marketSpread) - Number(projectedSpread))
+                      : null;
+
+                  const zScoreNum = Number(pred.zScore);
+                  const hasZ = Number.isFinite(zScoreNum);
+                  const isPositivePlay = hasPick && pointsEdge !== null && pointsEdge > 0;
+
+                  const isExpanded = expandedGameId === item.game.id;
+                  const showAllInjuries = expandedInjuriesIds.has(item.game.id);
+                  const allInjuries = extractRealInjuries(item, liveInjuriesMap);
+                  const displayedInjuries = showAllInjuries ? allInjuries : allInjuries.slice(0, 4);
+
+                  const pickLogo = isHomePick
+                    ? item.game.homeTeam.logo
+                    : isAwayPick
+                      ? item.game.awayTeam.logo
+                      : '';
+                  const marketId = `${item.game.oddsApiId || item.game.id}_spread`;
+                  const isInSlip = picks.some(p => p.marketId === marketId);
+
+                  // Deeper math fields for the expanded drawer only
+                  const awayProjPts = Number(comps?.away?.finalTPR);
+                  const homeProjPts = Number(comps?.home?.finalTPR);
+                  const hasProjScore =
+                    Number.isFinite(awayProjPts) &&
+                    Number.isFinite(homeProjPts) &&
+                    awayProjPts > 0 &&
+                    homeProjPts > 0;
+
+                  const pickWinProb = isHomePick
+                    ? Number(pred.homeWinProb)
+                    : isAwayPick
+                      ? Number(pred.awayWinProb)
+                      : Number(pred.homeWinProb);
+                  const hasWinProb = Number.isFinite(pickWinProb) && pickWinProb > 0 && pickWinProb < 100;
+
+                  return (
+                    <Fragment key={item.game.id}>
+                      <tr
+                        onClick={() => setExpandedGameId(isExpanded ? null : item.game.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isLocked ? 'opacity-55 hover:opacity-80' : ''
+                        } ${isExpanded ? 'bg-slate-900/45' : 'hover:bg-slate-900/35'}`}
+                      >
+                        {/* Matchup */}
+                        <td className="py-3 pl-4 pr-3 align-middle whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 text-sm font-medium text-slate-100">
+                            {item.game.awayTeam.logo && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={item.game.awayTeam.logo}
+                                alt=""
+                                className="w-4 h-4 object-contain shrink-0"
+                              />
+                            )}
+                            <span>{item.game.awayTeam.name}</span>
+                            <span className="text-slate-600 text-xs mx-0.5">@</span>
+                            {item.game.homeTeam.logo && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={item.game.homeTeam.logo}
+                                alt=""
+                                className="w-4 h-4 object-contain shrink-0"
+                              />
+                            )}
+                            <span>{item.game.homeTeam.name}</span>
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                            {isLocked ? (
+                              <span className="inline-flex items-center gap-1 text-slate-400">
+                                <Lock className="w-2.5 h-2.5" />
+                                Locked
+                              </span>
+                            ) : (
+                              <span>{formatGameStart(item.game.startTime)}</span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Model Pick */}
+                        <td className="py-3 px-3 align-middle whitespace-nowrap">
+                          {hasPick ? (
+                            <div className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                              {pickLogo && (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={pickLogo} alt="" className="w-4 h-4 object-contain shrink-0" />
+                              )}
+                              <span>
+                                {pred.recommendedSide}
+                                {vegasOnPick !== null ? ` ${formatLine(vegasOnPick)}` : ''}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs font-medium text-slate-500">No Play</span>
+                          )}
+                        </td>
+
+                        {/* Vegas vs. Model (clean stacked numbers, no arrows) */}
+                        <td className="py-3 px-3 align-middle whitespace-nowrap">
+                          <div className="text-xs tabular-nums leading-snug">
+                            <div className="text-slate-400">
+                              Vegas{' '}
+                              <span className="font-mono font-semibold text-slate-200 ml-1">
+                                {vegasOnPick !== null ? formatLine(vegasOnPick) : '—'}
+                              </span>
+                            </div>
+                            <div className="text-slate-500">
+                              Model{' '}
+                              <span className="font-mono font-semibold text-indigo-300 ml-0.5">
+                                {projOnPick !== null ? formatLine(projOnPick, true) : '—'}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* Edge */}
+                        <td className="py-3 px-3 text-right align-middle whitespace-nowrap">
+                          <span
+                            className={`text-sm font-mono font-semibold tabular-nums ${
+                              isPositivePlay ? 'text-emerald-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {pointsEdge !== null
+                              ? `${isPositivePlay ? '+' : ''}${pointsEdge.toFixed(1)} pts`
+                              : '—'}
+                          </span>
+                        </td>
+
+                        {/* Action (+ Slip directly on row) + expand chevron */}
+                        <td
+                          className="py-3 pl-3 pr-4 text-right align-middle whitespace-nowrap"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {hasPick && vegasOnPick !== null && !isLocked ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddToSlip(item, pred.recommendedSide, vegasOnPick, isHomePick)
+                                }
+                                className={`h-7 px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                                  isInSlip
+                                    ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
+                                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                }`}
+                              >
+                                {isInSlip ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Added</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3 h-3" />
+                                    <span>Slip</span>
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-600 w-12 text-center">—</span>
+                            )}
+
+                            <button
+                              type="button"
+                              aria-label={isExpanded ? 'Collapse details' : 'Expand details'}
+                              onClick={() => setExpandedGameId(isExpanded ? null : item.game.id)}
+                              className="p-1 text-slate-500 hover:text-slate-200 transition-colors"
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-150 ${
+                                  isExpanded ? 'rotate-180 text-indigo-400' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Minimal 2-Column Expanded Drawer */}
+                      {isExpanded && (
+                        <tr className="bg-[#0b0e17]">
+                          <td colSpan={5} className="px-4 sm:px-6 py-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                              {/* Left: Compact Model Summary */}
+                              <div className="space-y-2">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Model Summary
+                                </div>
+                                <dl className="space-y-1.5 text-xs">
+                                  {hasProjScore && (
+                                    <div className="flex items-center justify-between gap-4">
+                                      <dt className="text-slate-400">Projected Score</dt>
+                                      <dd className="font-mono font-medium text-slate-100 tabular-nums">
+                                        {getTeamAbbrShort(item.game.awayTeam.name)} {awayProjPts.toFixed(1)} –{' '}
+                                        {homeProjPts.toFixed(1)} {getTeamAbbrShort(item.game.homeTeam.name)}
+                                      </dd>
+                                    </div>
+                                  )}
+                                  {hasWinProb && (
+                                    <div className="flex items-center justify-between gap-4">
+                                      <dt className="text-slate-400">
+                                        Win Probability ({hasPick ? getTeamAbbrShort(pred.recommendedSide) : getTeamAbbrShort(item.game.homeTeam.name)})
+                                      </dt>
+                                      <dd className="font-mono font-medium text-slate-100 tabular-nums">
+                                        {pickWinProb.toFixed(0)}%
+                                      </dd>
+                                    </div>
+                                  )}
+                                  <div className="flex items-center justify-between gap-4">
+                                    <dt className="text-slate-400">Z-Score</dt>
+                                    <dd className="font-mono font-medium text-slate-200 tabular-nums">
+                                      {hasZ ? `${zScoreNum > 0 ? '+' : ''}${zScoreNum.toFixed(2)}` : '—'}
+                                    </dd>
+                                  </div>
+                                </dl>
+
+                                {item.prediction?.trace && (
+                                  <button
+                                    type="button"
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      setDetailItem(item);
+                                    }}
+                                    className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition-colors"
+                                  >
+                                    <Calculator className="w-3 h-3" />
+                                    <span>View full breakdown</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Right: Key Injuries (clean text list, capped at 4 with View all toggle) */}
+                              <div className="space-y-2">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Key Injuries
+                                </div>
+                                {allInjuries.length === 0 ? (
+                                  <p className="text-xs text-slate-500">No key injuries reported.</p>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {displayedInjuries.map((inj, i) => (
+                                      <div
+                                        key={`${inj.team}-${inj.name}-${i}`}
+                                        className="flex items-center justify-between gap-3 text-xs"
+                                      >
+                                        <div className="min-w-0 truncate text-slate-200">
+                                          <span className="font-mono text-[10px] text-slate-500 mr-2">
+                                            {getTeamAbbrShort(inj.team)}
+                                          </span>
+                                          <span>{inj.name}</span>
+                                        </div>
+                                        <span className="text-[11px] text-rose-400/90 shrink-0">
+                                          {inj.status || inj.impact}
+                                        </span>
+                                      </div>
+                                    ))}
+                                    {allInjuries.length > 4 && (
+                                      <button
+                                        type="button"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          toggleShowAllInjuries(item.game.id);
+                                        }}
+                                        className="pt-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition-colors"
+                                      >
+                                        {showAllInjuries
+                                          ? 'Show less'
+                                          : `View all (${allInjuries.length})`}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+      )}
 
-        {/* Main Content */}
-        <div className="space-y-8">
-
-          {/* NHL MODEL TBD BANNER */}
-          {selectedSport === 'NHL' && (
-            <div className="text-center py-20 px-6 rounded-2xl border border-slate-800 bg-slate-900/40 backdrop-blur-md flex flex-col items-center gap-4 max-w-2xl mx-auto shadow-2xl">
-              <div className="h-16 w-16 rounded-full bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
-                <BrainCircuit className="h-8 w-8 text-indigo-400" />
-              </div>
-              <div className="space-y-2">
-                <h3 className="text-2xl font-black text-white tracking-tight uppercase">NHL Model: TBD</h3>
-                <p className="text-sm text-slate-400 leading-relaxed">
-                  Our NHL algorithmic projection model is currently in development and coming soon. 
-                  Live scores, schedule updates, and Vegas lines remain active.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 mt-2">
-                <Badge variant="outline" className="border-indigo-500/30 text-indigo-400 bg-indigo-500/10 px-3 py-1 font-bold">
-                  Coming Soon
-                </Badge>
-                <span className="text-xs text-slate-500">Active Models: NBA, NFL, MLB, NCAAM, EPL, UCL</span>
-              </div>
-            </div>
-          )}
-
-          {/* CHART SECTION */}
-          {selectedSport !== 'NHL' && !loading && edgeChartData.length > 0 && (
-            <Card className="bg-slate-900 border-slate-800 overflow-hidden">
-              <CardHeader className="bg-slate-950/50 border-b border-slate-800 pb-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle className="text-lg font-bold text-slate-200">Value Opportunity Map</CardTitle>
-                    <p className="text-xs text-slate-500 uppercase font-semibold tracking-wider">
-                      Risk (Win Prob) vs Reward (Points Edge) • Size = Confidence
-                    </p>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="pt-6 h-[350px]">
-                <EdgeDistributionChart data={edgeChartData} />
-              </CardContent>
-            </Card>
-          )}
-
-          {/* LOADING */}
-          {loading && (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-              {[1, 2, 3, 4, 5, 6].map(i => <Card key={i} className="h-56 bg-slate-900/60 border-slate-800 animate-pulse rounded-xl" />)}
-            </div>
-          )}
-
-          {/* PREDICTION CARDS */}
-          {selectedSport !== 'NHL' && !loading && (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-              {rankedPredictions.length > 0 ? (
-                rankedPredictions.map((item, idx) => (
-                  <div key={item.game.id} className="h-full">
-                    <ModelPredictionCard
-                      game={item.game}
-                      preloadedData={item.prediction}
-                      rank={idx + 1}
-                      isLocked={item.prediction.isLocked}
-                    />
-                  </div>
-                ))
-              ) : (
-                <div className="col-span-full text-center py-20 bg-slate-900/30 rounded-xl border border-dashed border-slate-800">
-                  <p className="text-slate-500">No {selectedSport} games found for analysis.</p>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+      {detailItem?.prediction?.trace && (
+        <GameDetailSheet
+          open={!!detailItem}
+          onOpenChange={open => {
+            if (!open) setDetailItem(null);
+          }}
+          matchup={
+            detailItem.prediction.matchup ||
+            `${detailItem.game.awayTeam.name} @ ${detailItem.game.homeTeam.name}`
+          }
+          trace={detailItem.prediction.trace}
+          homeLogo={detailItem.game.homeTeam.logo}
+          awayLogo={detailItem.game.awayTeam.logo}
+        />
+      )}
     </div>
   );
 }
 
 export default function ModelPage() {
   return (
-    <Suspense fallback={
-      <div className="container mx-auto p-4 md:p-8 space-y-8 animate-pulse">
-        <div className="h-10 w-48 bg-slate-900 rounded-lg" />
-        <div className="h-64 bg-slate-900 border border-slate-800 rounded-xl" />
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="container mx-auto p-4 md:p-6 max-w-5xl space-y-4 animate-pulse">
+          <div className="h-9 w-56 bg-[#0f121b] border border-slate-800/80 rounded-lg" />
+          <div className="h-64 bg-[#0f121b] border border-slate-800/80 rounded-xl" />
+        </div>
+      }
+    >
       <ModelPageContent />
     </Suspense>
   );

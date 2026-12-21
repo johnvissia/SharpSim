@@ -3,871 +3,618 @@
 import { useState, useEffect, useMemo } from 'react';
 import { GameCard } from '@/components/dashboard/game-card';
 import { useToast } from '@/hooks/use-toast';
-import { useFirestore, useUser, useCollection, useMemoFirebase, useDoc } from '@/firebase';
-import { collection, doc, orderBy, query, where, writeBatch, increment, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
-import { fetchEspnSchedule, fetchAllTeamLogos } from '@/lib/espn';
-import type { Game, Sport, SystemStatus, DailyGame, TeamRanking, Team, SportsbookOdds, UserBet, ParlayLeg, UserProfile } from '@/lib/types';
+import { useFirestore, useUser } from '@/firebase';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  where,
+  updateDoc,
+  arrayUnion,
+  arrayRemove,
+} from 'firebase/firestore';
+import type { Game, UserBet, UserProfile } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Loader, RefreshCw, Users, Activity, Star } from 'lucide-react';
-import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import { Loader, Activity, Star } from 'lucide-react';
 import { GameDetailModal } from '@/components/dashboard/GameDetailModal';
-import { sportNameMapping } from '@/lib/sports';
-import { getConference } from '@/lib/ncaa-conferences';
-import { power4TeamNames } from '@/lib/power-4-teams';
 import { useRouter } from 'next/navigation';
-import { normalizeTeamName } from '@/lib/team-names';
 
-const transformDailyGamesToGames = (
-    dailyGames: DailyGame[] | null,
-    rankingsMap: Map<string, { rank: number; conference: string }>,
-    logoMap: Map<string, string>
-): Game[] => {
-    if (!dailyGames) return [];
+const CLIENT_CACHE_TTL_MS = 180_000; // 3 minutes
 
-    return dailyGames.map((dg): Game | null => {
-        const sportName = sportNameMapping[dg.sportKey];
-        if (!sportName) {
-            console.warn(`No sport name mapping for key: ${dg.sportKey}`);
-            return null;
-        }
+interface ClientDashboardCache {
+  games: Game[];
+  fetchedAt: number;
+}
 
-        const allOdds: SportsbookOdds[] = (dg.bookmakerOdds || []).map((jsonString: string): SportsbookOdds | null => {
-            try {
-                const bookmaker = JSON.parse(jsonString);
-                const h2hMarket = bookmaker.markets.find((m: any) => m.key === 'h2h');
-                const spreadsMarket = bookmaker.markets.find((m: any) => m.key === 'spreads');
-                const totalsMarket = bookmaker.markets.find((m: any) => m.key === 'totals');
+interface ClientUserMetaCache {
+  uid: string;
+  favoriteTeams: string[];
+  favoriteLeagues: string[];
+  activeBetGameIds: string[];
+  fetchedAt: number;
+}
 
-                const normalizedHome = normalizeTeamName(dg.homeTeam);
-                const normalizedAway = normalizeTeamName(dg.awayTeam);
+let clientDashboardCache: ClientDashboardCache | null = null;
+let clientDashboardInFlight: Promise<Game[]> | null = null;
+let clientUserMetaCache: ClientUserMetaCache | null = null;
 
-                const moneyline = {
-                    home: h2hMarket?.outcomes.find((o: any) => normalizeTeamName(o.name) === normalizedHome)?.price || 0,
-                    away: h2hMarket?.outcomes.find((o: any) => normalizeTeamName(o.name) === normalizedAway)?.price || 0,
-                    draw: h2hMarket?.outcomes.find((o: any) => o.name?.toLowerCase() === 'draw')?.price || 0,
-                };
+async function fetchDashboardGamesCached(): Promise<Game[]> {
+  if (clientDashboardInFlight) return clientDashboardInFlight;
 
-                // Don't discard the whole bookmaker if moneyline is missing
-                if (!h2hMarket && !spreadsMarket && !totalsMarket) return null;
+  clientDashboardInFlight = fetch('/api/dashboard')
+    .then(async res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const games: Game[] = Array.isArray(data?.games) ? data.games : [];
+      clientDashboardCache = {
+        games,
+        fetchedAt: Date.now(),
+      };
+      return games;
+    })
+    .finally(() => {
+      clientDashboardInFlight = null;
+    });
 
-                let spread = { points: 0, home: 0, away: 0 };
-                if (spreadsMarket) {
-                    const homeSpreadOutcome = spreadsMarket.outcomes.find((o: any) => normalizeTeamName(o.name) === normalizedHome);
-                    const awaySpreadOutcome = spreadsMarket.outcomes.find((o: any) => normalizeTeamName(o.name) === normalizedAway);
-                    if (homeSpreadOutcome && awaySpreadOutcome) {
-                        spread = { points: homeSpreadOutcome.point, home: homeSpreadOutcome.price, away: awaySpreadOutcome.price };
-                    }
-                }
+  return clientDashboardInFlight;
+}
 
-                let total = { points: 0, over: 0, under: 0 };
-                if (totalsMarket && totalsMarket.outcomes.length >= 2) {
-                    total = {
-                        points: totalsMarket.outcomes[0].point,
-                        over: totalsMarket.outcomes.find((o: any) => o.name === 'Over')?.price || 0,
-                        under: totalsMarket.outcomes.find((o: any) => o.name === 'Under')?.price || 0,
-                    };
-                }
-
-                return {
-                    sportsbook: bookmaker.title,
-                    odds: { moneyline, spread, total },
-                };
-            } catch (e) {
-                return null;
-            }
-        }).filter((o): o is SportsbookOdds => o !== null);
-
-        const homeRankingInfo = rankingsMap.get(dg.homeTeam);
-        const homeConference = homeRankingInfo?.conference || getConference(dg.homeTeam);
-
-        const homeTeam: Team = {
-            id: dg.homeTeam,
-            name: dg.homeTeam,
-            logo: logoMap.get(dg.homeTeam) || '',
-            players: [],
-            rank: homeRankingInfo?.rank,
-            conference: homeConference,
-        };
-
-        const awayRankingInfo = rankingsMap.get(dg.awayTeam);
-        const awayConference = awayRankingInfo?.conference || getConference(dg.awayTeam);
-
-        const awayTeam: Team = {
-            id: dg.awayTeam,
-            name: dg.awayTeam,
-            logo: logoMap.get(dg.awayTeam) || '',
-            players: [],
-            rank: awayRankingInfo?.rank,
-            conference: awayConference,
-        };
-
-        const game: Game = {
-            id: dg.id,
-            sport: sportName,
-            startTime: dg.commenceTime,
-            homeTeam,
-            awayTeam,
-        };
-
-        if (allOdds.length > 0) {
-            game.allOdds = allOdds;
-            // Choose the most complete odds entry (spread, totals, or moneyline)
-            const bestOdds = allOdds.find(o => (o.odds.spread && o.odds.spread.points !== 0) && (o.odds.total && o.odds.total.points !== 0))
-                || allOdds.find(o => o.odds.total && o.odds.total.points !== 0)
-                || allOdds.find(o => o.odds.spread && o.odds.spread.points !== 0)
-                || allOdds[0];
-            game.odds = bestOdds.odds;
-        }
-
-        return game;
-    }).filter((g): g is Game => g !== null);
-};
-
+function extractActiveBetGameIds(bets: UserBet[]): string[] {
+  const gameIds = new Set<string>();
+  bets.forEach(bet => {
+    if (bet.betType === 'parlay' && Array.isArray(bet.legs)) {
+      bet.legs.forEach(leg => {
+        if (leg.gameId) gameIds.add(leg.gameId);
+      });
+    } else if (bet.gameId) {
+      if (bet.gameId.includes(',')) {
+        bet.gameId.split(',').forEach(id => {
+          if (id) gameIds.add(id);
+        });
+      } else {
+        gameIds.add(bet.gameId);
+      }
+    }
+  });
+  return Array.from(gameIds);
+}
 
 export default function DashboardPage() {
-    const [selectedCategory, setSelectedCategory] = useState('All');
-    const [selectedConference, setSelectedConference] = useState('All');
-    const [selectedSoccerLeague, setSelectedSoccerLeague] = useState('All');
-    const [selectedGame, setSelectedGame] = useState<Game | null>(null);
-    const [espnGames, setEspnGames] = useState<Game[]>([]);
-    const [isLoadingEspn, setIsLoadingEspn] = useState(true);
-    const [isSyncingLines, setIsSyncingLines] = useState(false);
-    const [selectedDateOffset, setSelectedDateOffset] = useState(0);
-    const [teamLogos, setTeamLogos] = useState<Map<string, string>>(new Map());
-
-    const dateOptions = useMemo(() => {
-        const options = [];
-        for (let i = -1; i <= 1; i++) {
-            const d = new Date();
-            d.setDate(d.getDate() + i);
-            const shortDate = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-            const label = i === 0 ? 'Today' : shortDate;
-
-            options.push({
-                offset: i,
-                label,
-                dayName: d.toLocaleDateString('en-US', { weekday: 'short' }),
-                dateNum: d.getDate(),
-                fullDate: d.toLocaleDateString('en-CA') // YYYY-MM-DD in local time
-            });
-        }
-        return options;
-    }, []);
-
-    const firestore = useFirestore();
-    const { user, isUserLoading } = useUser();
-    const router = useRouter();
-    const { toast } = useToast();
-
-    useEffect(() => {
-        if (!isUserLoading && !user) {
-            router.push('/login');
-        }
-    }, [user, isUserLoading, router]);
-
-    useEffect(() => {
-        const loadLogos = async () => {
-            try {
-                const logosRecord = await fetchAllTeamLogos();
-                setTeamLogos(new Map(Object.entries(logosRecord)));
-            } catch (e) {
-                console.error('Failed to load logos:', e);
-            }
-        };
-        loadLogos();
-    }, []);
-
-    const handleSyncLines = async () => {
-        if (!firestore) {
-            toast({
-                title: 'Error',
-                description: 'Firestore is not initialized.',
-                variant: 'destructive',
-            });
-            return;
-        }
-        setIsSyncingLines(true);
-        try {
-            const token = user ? await user.getIdToken() : '';
-            const headers: Record<string, string> = {};
-            if (token) headers['Authorization'] = `Bearer ${token}`;
-
-            const res = await fetch('/api/force-sync', { headers });
-            if (!res.ok) {
-                const errData = await res.json().catch(() => ({}));
-                throw new Error(errData.error || `Sync returned HTTP ${res.status}`);
-            }
-            toast({
-                title: 'Sync Complete',
-                description: 'Game lines and scores have been refreshed from the server.',
-            });
-        } catch (error: any) {
-            console.error('Failed to sync game lines:', error);
-            toast({
-                title: 'Sync Failed',
-                description: error.message || 'Could not sync game line data.',
-                variant: 'destructive',
-            });
-        } finally {
-            setIsSyncingLines(false);
-        }
-    };
-
-    const [isUpdatingInjuries, setIsUpdatingInjuries] = useState(false);
-
-    const handleUpdateInjuries = async () => {
-        setIsUpdatingInjuries(true);
-        try {
-            const res = await fetch('/api/update-injuries', { method: 'POST' });
-            const data = await res.json();
-
-            if (data.success) {
-                toast({
-                    title: 'Injuries Updated',
-                    description: data.message,
-                });
-            } else {
-                throw new Error(data.error);
-            }
-        } catch (error: any) {
-            console.error('Failed to update injuries:', error);
-            toast({
-                title: 'Update Failed',
-                description: error.message || 'Could not update injury data.',
-                variant: 'destructive',
-            });
-        } finally {
-            setIsUpdatingInjuries(false);
-        }
-    };
-
-    const userProfileRef = useMemoFirebase(
-        () => (user && firestore ? doc(firestore, 'users', user.uid) : null),
-        [user, firestore]
-    );
-    const { data: userProfile } = useDoc<UserProfile>(userProfileRef);
-    const favoriteTeams = useMemo(() => userProfile?.favoriteTeams || [], [userProfile]);
-
-    const [localFavoriteLeagues, setLocalFavoriteLeagues] = useState<string[]>([]);
-
-    useEffect(() => {
-        try {
-            const saved = localStorage.getItem('sharpsim_favorite_leagues');
-            if (saved) {
-                setLocalFavoriteLeagues(JSON.parse(saved));
-            }
-        } catch (e) { }
-    }, []);
-
-    const favoriteLeagues = useMemo(() => {
-        const fromProfile = userProfile?.favoriteLeagues || [];
-        return Array.from(new Set([...fromProfile, ...localFavoriteLeagues]));
-    }, [userProfile?.favoriteLeagues, localFavoriteLeagues]);
-
-    const handleToggleFavoriteLeague = async (league: string, e?: React.MouseEvent) => {
-        if (e) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-        const isCurrentlyFavorite = favoriteLeagues.includes(league);
-        const updated = isCurrentlyFavorite
-            ? favoriteLeagues.filter(l => l !== league)
-            : [...favoriteLeagues, league];
-
-        setLocalFavoriteLeagues(updated);
-        try {
-            localStorage.setItem('sharpsim_favorite_leagues', JSON.stringify(updated));
-        } catch (err) { }
-
-        toast({
-            title: isCurrentlyFavorite ? 'Removed from Favorites' : 'Added to Favorites',
-            description: isCurrentlyFavorite
-                ? `${league} removed from your favorite leagues.`
-                : `${league} is now in your favorite leagues!`,
-        });
-
-        if (user && firestore) {
-            try {
-                const userRef = doc(firestore, 'users', user.uid);
-                await updateDoc(userRef, {
-                    favoriteLeagues: isCurrentlyFavorite ? arrayRemove(league) : arrayUnion(league)
-                });
-            } catch (err) {
-                console.warn('Failed to update favoriteLeagues in Firestore:', err);
-            }
-        }
-    };
-
-    const dailyGamesQuery = useMemoFirebase(() => {
-        if (!firestore) return null;
-        return query(collection(firestore, 'daily_games'), orderBy('commenceTime'));
-    }, [firestore]);
-    const { data: dailyGames, isLoading: isLoadingGames } = useCollection<DailyGame>(dailyGamesQuery);
-
-    const rankingsQuery = useMemoFirebase(() => {
-        if (!firestore) return null;
-        return collection(firestore, 'rankings');
-    }, [firestore]);
-    const { data: rankings, isLoading: isLoadingRankings } = useCollection<TeamRanking>(rankingsQuery);
-
-    const modelPredictionsQuery = useMemoFirebase(() => {
-        if (!firestore) return null;
-        return collection(firestore, 'model_predictions');
-    }, [firestore]);
-    const { data: rawModelPredictions } = useCollection<any>(modelPredictionsQuery);
-
-    const pendingBetsQuery = useMemoFirebase(() => {
-        if (!user || !firestore) return null;
-        return query(collection(firestore, 'users', user.uid, 'bets'), where('status', '==', 'pending'));
-    }, [user, firestore]);
-    const { data: pendingBets } = useCollection<UserBet>(pendingBetsQuery);
-
-    const activeBetGameIds = useMemo(() => {
-        if (!pendingBets) return new Set<string>();
-        const gameIds = new Set<string>();
-        pendingBets.forEach(bet => {
-            if (bet.betType === 'parlay' && bet.legs) {
-                bet.legs.forEach(leg => gameIds.add(leg.gameId));
-            } else if (bet.gameId) {
-                if (bet.gameId.includes(',')) {
-                    bet.gameId.split(',').forEach(id => gameIds.add(id));
-                } else {
-                    gameIds.add(bet.gameId);
-                }
-            }
-        });
-        return gameIds;
-    }, [pendingBets]);
-
-    useEffect(() => {
-        const getEspnData = async () => {
-            const games = await fetchEspnSchedule();
-            setEspnGames(games);
-            setIsLoadingEspn(false);
-        };
-
-        getEspnData(); // Initial fetch
-
-        // Poll for live score updates every 30 seconds
-        const intervalId = setInterval(getEspnData, 30000);
-
-        // Clean up interval on unmount
-        return () => clearInterval(intervalId);
-    }, []);
-
-    const mergedGames = useMemo(() => {
-        const rankingsMap = new Map(rankings?.map(r => [r.teamName, { rank: r.rank, conference: r.conference }]) || []);
-        const oddsGames = transformDailyGamesToGames(dailyGames, rankingsMap, teamLogos);
-
-        const predictionsMap = new Map<string, any>();
-        if (rawModelPredictions) {
-            rawModelPredictions.forEach((p: any) => {
-                if (p.gameId) predictionsMap.set(p.gameId, p);
-                if (p.id) predictionsMap.set(p.id, p);
-                const hName = normalizeTeamName(p.homeTeam || '');
-                const aName = normalizeTeamName(p.awayTeam || '');
-                if (hName && aName) {
-                    predictionsMap.set(`${p.sport}-${hName}-${aName}`, p);
-                }
-            });
-        }
-
-        const finalGames = new Map<string, Game>();
-
-        espnGames.forEach(espnGame => {
-            const homeName = normalizeTeamName(espnGame.homeTeam.name);
-            const awayName = normalizeTeamName(espnGame.awayTeam.name);
-            // Include date in the key to prevent multi-day series from colliding
-            const dateStr = new Date(espnGame.startTime).toLocaleDateString('en-CA');
-            const key = `${espnGame.sport}-${homeName}-${awayName}-${dateStr}`;
-
-            const homeRankingInfo = rankingsMap.get(espnGame.homeTeam.name);
-            const awayRankingInfo = rankingsMap.get(espnGame.awayTeam.name);
-            const pred = predictionsMap.get(espnGame.id) || predictionsMap.get(`${espnGame.sport}-${homeName}-${awayName}`);
-
-            const enrichedEspnGame: Game = {
-                ...espnGame,
-                modelPrediction: pred ? {
-                    recommendedSide: pred.recommendedSide,
-                    projectedSpread: pred.projectedSpread,
-                    betSignal: pred.betSignal,
-                    zScore: pred.zScore
-                } : undefined,
-                homeTeam: {
-                    ...espnGame.homeTeam,
-                    rank: homeRankingInfo?.rank,
-                    conference: homeRankingInfo?.conference || getConference(espnGame.homeTeam.name)
-                },
-                awayTeam: {
-                    ...espnGame.awayTeam,
-                    rank: awayRankingInfo?.rank,
-                    conference: awayRankingInfo?.conference || getConference(espnGame.awayTeam.name)
-                }
-            };
-            finalGames.set(key, enrichedEspnGame);
-        });
-
-        oddsGames.forEach(oddsGame => {
-            const homeName = normalizeTeamName(oddsGame.homeTeam.name);
-            const awayName = normalizeTeamName(oddsGame.awayTeam.name);
-            const dateStr = new Date(oddsGame.startTime).toLocaleDateString('en-CA');
-            const key = `${oddsGame.sport}-${homeName}-${awayName}-${dateStr}`;
-            let existingGame = finalGames.get(key);
-            let targetKey = key;
-
-            if (!existingGame) {
-                // Secondary check: match by sport and normalized teams within 24h
-                const oddsTime = new Date(oddsGame.startTime).getTime();
-                for (const [k, g] of finalGames.entries()) {
-                    if (g.sport === oddsGame.sport &&
-                        normalizeTeamName(g.homeTeam.name) === homeName &&
-                        normalizeTeamName(g.awayTeam.name) === awayName) {
-                        const gTime = new Date(g.startTime).getTime();
-                        if (Math.abs(gTime - oddsTime) < 24 * 60 * 60 * 1000) {
-                            existingGame = g;
-                            targetKey = k;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            const pred = predictionsMap.get(oddsGame.id) || predictionsMap.get(`${oddsGame.sport}-${homeName}-${awayName}`);
-
-            if (existingGame) {
-                finalGames.set(targetKey, {
-                    ...existingGame,
-                    odds: oddsGame.odds,
-                    allOdds: oddsGame.allOdds,
-                    id: existingGame.id,
-                    oddsApiId: oddsGame.id,
-                    modelPrediction: existingGame.modelPrediction || (pred ? {
-                        recommendedSide: pred.recommendedSide,
-                        projectedSpread: pred.projectedSpread,
-                        betSignal: pred.betSignal,
-                        zScore: pred.zScore
-                    } : undefined)
-                });
-            } else {
-                // For NCAAM, ESPN is the authoritative source for game schedules.
-                // Do NOT add odds-only NCAAM games that have no ESPN match — the Firestore
-                // data can contain stale or incorrect bracket matchups.
-                if (oddsGame.sport === 'NCAAM') return;
-
-                finalGames.set(key, {
-                    ...oddsGame,
-                    id: oddsGame.id,
-                    oddsApiId: oddsGame.id,
-                    modelPrediction: pred ? {
-                        recommendedSide: pred.recommendedSide,
-                        projectedSpread: pred.projectedSpread,
-                        betSignal: pred.betSignal,
-                        zScore: pred.zScore
-                    } : undefined
-                });
-            }
-        });
-
-        const allGames = Array.from(finalGames.values());
-
-        // The ESPN source ID is a long numeric string (e.g. "401856600").
-        // The odds-API source ID is a UUID with dashes.
-        // Games that came from ESPN should ALWAYS be shown (they are real scheduled games).
-        // Only apply the Power-4 filter to odds-only games that have no ESPN match,
-        // because those can be stale regular-season entries with non-tournament teams.
-        const espnGameIds = new Set(espnGames.map(g => g.id));
-
-        const power4Filtered = allGames.filter(game => {
-            if (game.sport === 'NCAAM') {
-                // If this game came directly from ESPN, always include it
-                // (covers postseason teams like UConn who aren't Power 4).
-                if (espnGameIds.has(game.id)) return true;
-                // Otherwise apply Power 4 filter to regular-season odds data.
-                return power4TeamNames.has(game.homeTeam.name) || power4TeamNames.has(game.awayTeam.name);
-            }
-            return true;
-        });
-
-        if (isLoadingEspn && finalGames.size === 0) {
-            return oddsGames.filter(game => {
-                if (game.sport === 'NCAAM') {
-                    return power4TeamNames.has(game.homeTeam.name) || power4TeamNames.has(game.awayTeam.name);
-                }
-                return true;
-            });
-        }
-
-        return power4Filtered;
-
-    }, [dailyGames, rankings, espnGames, isLoadingEspn, teamLogos]);
-
-    const filteredAndSortedGames = useMemo(() => {
-        const now = new Date();
-        // Keep games for 12 hours after they start, unless they are marked as 'in' (live).
-        const staleCutoff = now.getTime() - (12 * 60 * 60 * 1000);
-
-        return mergedGames.filter(game => {
-            if (selectedCategory === 'Favorites') {
-                const isFavTeam = favoriteTeams.includes(game.homeTeam.name) || favoriteTeams.includes(game.awayTeam.name);
-                const isFavLeague = favoriteLeagues.includes(game.sport);
-                if (!isFavTeam && !isFavLeague) {
-                    return false;
-                }
-            } else if (selectedCategory !== 'All') {
-                if (selectedCategory === 'Soccer') {
-                    if (!['EPL', 'MLS', 'UCL'].includes(game.sport)) {
-                        return false;
-                    }
-                    if (selectedSoccerLeague !== 'All' && game.sport !== selectedSoccerLeague) {
-                        return false;
-                    }
-                } else if (game.sport !== selectedCategory) {
-                    return false;
-                }
-            }
-
-            if (selectedCategory === 'NCAAM' && selectedConference !== 'All') {
-                if (game.homeTeam.conference !== selectedConference && game.awayTeam.conference !== selectedConference) {
-                    return false;
-                }
-            }
-
-            const gameDate = new Date(game.startTime);
-            const gameDateStr = gameDate.toLocaleDateString('en-CA');
-            const selectedDay = dateOptions.find(o => o.offset === selectedDateOffset);
-
-            // Filter by selected date
-            if (selectedDay && gameDateStr !== selectedDay.fullDate) {
-                return false;
-            }
-
-            // Always show live games.
-            if (game.statusState === 'in') {
-                return true;
-            }
-
-            // Hide games that started more than 12 hours ago only if we are looking at Today
-            if (selectedDateOffset === 0 && gameDate.getTime() < staleCutoff) {
-                return false;
-            }
-
-            return true;
-        })
-            .sort((a, b) => {
-                const isGameToday = (gameDateStr: string) => {
-                    const gameDate = new Date(gameDateStr);
-                    return gameDate.toLocaleDateString('en-CA') === now.toLocaleDateString('en-CA');
-                };
-
-                const isFavA = favoriteLeagues.includes(a.sport) || favoriteTeams.includes(a.homeTeam.name) || favoriteTeams.includes(a.awayTeam.name);
-                const isPriorityFavA = isFavA && isGameToday(a.startTime);
-
-                const isFavB = favoriteLeagues.includes(b.sport) || favoriteTeams.includes(b.homeTeam.name) || favoriteTeams.includes(b.awayTeam.name);
-                const isPriorityFavB = isFavB && isGameToday(b.startTime);
-
-                if (isPriorityFavA !== isPriorityFavB) {
-                    return isPriorityFavA ? -1 : 1;
-                }
-
-                const aHasBet = !!a.oddsApiId && activeBetGameIds.has(a.oddsApiId);
-                const bHasBet = !!b.oddsApiId && activeBetGameIds.has(b.oddsApiId);
-
-                if (aHasBet !== bHasBet) {
-                    return aHasBet ? -1 : 1;
-                }
-
-                const statusOrder = {
-                    'in': 1,
-                    'pre': 2,
-                    'post': 3,
-                };
-
-                const aStatus = a.statusState ?? 'pre';
-                const bStatus = b.statusState ?? 'pre';
-
-                const aOrder = statusOrder[aStatus as keyof typeof statusOrder] || 4;
-                const bOrder = statusOrder[bStatus as keyof typeof statusOrder] || 4;
-
-                if (aOrder !== bOrder) {
-                    return aOrder - bOrder;
-                }
-
-                if (aStatus === 'post') {
-                    return new Date(b.startTime).getTime() - new Date(a.startTime).getTime();
-                }
-
-                return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
-            });
-    }, [mergedGames, selectedCategory, selectedConference, selectedSoccerLeague, activeBetGameIds, favoriteTeams, favoriteLeagues, selectedDateOffset, dateOptions]);
-
-    const groupedGames = useMemo(() => {
-        const groups: Record<string, Game[]> = {};
-        filteredAndSortedGames.forEach(game => {
-            const sport = game.sport;
-            if (!groups[sport]) groups[sport] = [];
-            groups[sport].push(game);
-        });
-        // Sort sports alphabetically but maybe keep some priority? 
-        // For now, let's just use the keys.
-        return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-    }, [filteredAndSortedGames]);
-
-    // Effect to keep the selected game in sync with the master list
-    useEffect(() => {
-        if (selectedGame) {
-            const refreshedGame = filteredAndSortedGames.find(g => g.id === selectedGame.id);
-            // Update the state only if the refreshed game data is different
-            if (refreshedGame && JSON.stringify(refreshedGame) !== JSON.stringify(selectedGame)) {
-                setSelectedGame(refreshedGame);
-            }
-        }
-    }, [filteredAndSortedGames, selectedGame]);
-
-
-    const showLoadingSpinner = isUserLoading || (isLoadingGames && !dailyGames);
-    const isLoading = isLoadingGames || isLoadingEspn;
-
-    if (isUserLoading || !user) {
-        return (
-            <div className="flex flex-col items-center justify-center gap-4 text-center h-64">
-                <Loader className="h-12 w-12 animate-spin text-brand-500" />
-                <h2 className="text-xl font-semibold text-foreground">
-                    Redirecting to login...
-                </h2>
-                <p className="text-muted-foreground">
-                    Please log in to view the dashboard.
-                </p>
-            </div>
-        );
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [selectedConference, setSelectedConference] = useState('All');
+  const [selectedSoccerLeague, setSelectedSoccerLeague] = useState('All');
+  const [selectedGame, setSelectedGame] = useState<Game | null>(null);
+  const [selectedDateOffset, setSelectedDateOffset] = useState(0);
+
+  // Seed directly from module-level client memory cache for instant repeat navigation
+  const [mergedGames, setMergedGames] = useState<Game[]>(() => clientDashboardCache?.games || []);
+  const [isLoadingGames, setIsLoadingGames] = useState<boolean>(() => !clientDashboardCache);
+
+  const [favoriteTeams, setFavoriteTeams] = useState<string[]>(() => clientUserMetaCache?.favoriteTeams || []);
+  const [profileFavoriteLeagues, setProfileFavoriteLeagues] = useState<string[]>(
+    () => clientUserMetaCache?.favoriteLeagues || []
+  );
+  const [activeBetGameIdsArray, setActiveBetGameIdsArray] = useState<string[]>(
+    () => clientUserMetaCache?.activeBetGameIds || []
+  );
+  const [localFavoriteLeagues, setLocalFavoriteLeagues] = useState<string[]>([]);
+
+  const firestore = useFirestore();
+  const { user, isUserLoading } = useUser();
+  const router = useRouter();
+  const { toast } = useToast();
+
+  const dateOptions = useMemo(() => {
+    const options = [];
+    for (let i = -1; i <= 1; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const shortDate = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const label = i === 0 ? 'Today' : shortDate;
+      options.push({
+        offset: i,
+        label,
+        dayName: d.toLocaleDateString('en-US', { weekday: 'short' }),
+        dateNum: d.getDate(),
+        fullDate: d.toLocaleDateString('en-CA'),
+      });
+    }
+    return options;
+  }, []);
+
+  useEffect(() => {
+    if (!isUserLoading && !user) {
+      router.push('/login');
+    }
+  }, [user, isUserLoading, router]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('sharpsim_favorite_leagues');
+      if (saved) {
+        setLocalFavoriteLeagues(JSON.parse(saved));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Load shared dashboard slate from single cached /api/dashboard route (0 direct Firestore reads, 0 writes)
+  useEffect(() => {
+    let cancelled = false;
+    const now = Date.now();
+    const isFresh =
+      clientDashboardCache && now - clientDashboardCache.fetchedAt < CLIENT_CACHE_TTL_MS;
+
+    if (clientDashboardCache) {
+      setMergedGames(clientDashboardCache.games);
+      setIsLoadingGames(false);
     }
 
-    return (
-        <>
-            {showLoadingSpinner ? (
-                <div className="flex flex-col items-center justify-center gap-4 text-center h-64">
-                    <Loader className="h-12 w-12 animate-spin text-brand-500" />
-                    <h2 className="text-xl font-semibold text-foreground">
-                        Loading Daily Lines...
-                    </h2>
-                    <p className="text-muted-foreground">
-                        Getting the latest game information.
-                    </p>
-                </div>
-            ) : (
-                <div className="flex flex-col gap-6 w-full">
-                    {/* Single Clean Toolbar: Sport Tabs (Left) + Inline Date Switcher (Right) */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
-                        <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
-                            {['All', 'Favorites', 'NBA', 'NCAAM', 'MLB', 'NHL', 'NFL', 'Soccer'].map(sport => {
-                                const isFav = favoriteLeagues.includes(sport);
-                                const isSelected = selectedCategory === sport;
-                                const isSpecial = sport === 'All' || sport === 'Favorites';
+    if (isFresh) return;
 
-                                return (
-                                    <div
-                                        key={sport}
-                                        className="group relative inline-flex items-center shrink-0"
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedCategory(sport)}
-                                            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-                                                !isSpecial ? 'group-hover:pr-6' : ''
-                                            } ${
-                                                isSelected
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                                            }`}
-                                        >
-                                            <span>{sport}</span>
-                                            {sport === 'Favorites' && (favoriteLeagues.length > 0 || favoriteTeams.length > 0) && (
-                                                <span className={`text-[10px] font-mono tabular-nums ${isSelected ? 'text-indigo-200' : 'text-slate-500'}`}>
-                                                    {favoriteLeagues.length + favoriteTeams.length}
-                                                </span>
-                                            )}
-                                        </button>
-                                        {!isSpecial && (
-                                            <button
-                                                type="button"
-                                                title={isFav ? `Remove ${sport} from favorites` : `Favorite ${sport}`}
-                                                onClick={(e) => handleToggleFavoriteLeague(sport, e)}
-                                                className={`absolute right-1 top-1/2 -translate-y-1/2 p-0.5 transition-opacity ${
-                                                    isFav
-                                                        ? 'opacity-100'
-                                                        : 'opacity-0 group-hover:opacity-100'
-                                                }`}
-                                            >
-                                                <Star
-                                                    className={`w-3 h-3 transition-colors ${
-                                                        isFav
-                                                            ? isSelected
-                                                                ? 'fill-indigo-200 text-indigo-200'
-                                                                : 'fill-amber-400 text-amber-400'
-                                                            : isSelected
-                                                                ? 'text-indigo-200 hover:text-white'
-                                                                : 'text-slate-500 hover:text-amber-400'
-                                                    }`}
-                                                />
-                                            </button>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
+    if (!clientDashboardCache) {
+      setIsLoadingGames(true);
+    }
 
-                        {/* Compact Inline Segmented Date Switcher */}
-                        <div className="inline-flex items-center gap-0.5 bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit shrink-0">
-                            {dateOptions.map((opt) => (
-                                <button
-                                    key={opt.offset}
-                                    type="button"
-                                    onClick={() => setSelectedDateOffset(opt.offset)}
-                                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
-                                        selectedDateOffset === opt.offset
-                                            ? 'bg-indigo-600 text-white'
-                                            : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                                    }`}
-                                >
-                                    {opt.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
+    fetchDashboardGamesCached()
+      .then(games => {
+        if (!cancelled) {
+          setMergedGames(games);
+        }
+      })
+      .catch(() => {
+        // Keep any cached games displayed on transient failure
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingGames(false);
+        }
+      });
 
-                    {selectedCategory === 'NCAAM' && (
-                        <div className="inline-flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
-                            {['All', 'ACC', 'Big 10', 'Big 12', 'SEC'].map(conf => (
-                                <button
-                                    key={conf}
-                                    type="button"
-                                    onClick={() => setSelectedConference(conf)}
-                                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                                        selectedConference === conf
-                                            ? 'bg-indigo-600 text-white'
-                                            : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                                    }`}
-                                >
-                                    {conf}
-                                </button>
-                            ))}
-                        </div>
-                    )}
-                    
-                    {selectedCategory === 'Soccer' && (
-                        <div className="inline-flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
-                            {['All', 'EPL', 'MLS', 'UCL'].map(league => {
-                                const isFav = favoriteLeagues.includes(league);
-                                const isSelected = selectedSoccerLeague === league;
-                                return (
-                                    <div key={league} className="group relative inline-flex items-center shrink-0">
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedSoccerLeague(league)}
-                                            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                                                league !== 'All' ? 'group-hover:pr-6' : ''
-                                            } ${
-                                                isSelected
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                                            }`}
-                                        >
-                                            {league}
-                                        </button>
-                                        {league !== 'All' && (
-                                            <button
-                                                type="button"
-                                                title={isFav ? `Remove ${league} from favorites` : `Favorite ${league}`}
-                                                onClick={(e) => handleToggleFavoriteLeague(league, e)}
-                                                className={`absolute right-1 top-1/2 -translate-y-1/2 p-0.5 transition-opacity ${
-                                                    isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                                                }`}
-                                            >
-                                                <Star
-                                                    className={`w-3 h-3 transition-colors ${
-                                                        isFav
-                                                            ? isSelected
-                                                                ? 'fill-indigo-200 text-indigo-200'
-                                                                : 'fill-amber-400 text-amber-400'
-                                                            : isSelected
-                                                                ? 'text-indigo-200 hover:text-white'
-                                                                : 'text-slate-500 hover:text-amber-400'
-                                                    }`}
-                                                />
-                                            </button>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-                    <div className="flex flex-col gap-8">
-                        {isLoading && filteredAndSortedGames.length === 0 ? (
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                {Array.from({ length: 6 }).map((_, i) => (
-                                    <Skeleton key={i} className="h-44 w-full rounded-xl bg-slate-900/40" />
-                                ))}
-                            </div>
-                        ) : filteredAndSortedGames.length > 0 ? (
-                            groupedGames.map(([sport, games]) => (
-                                <section key={sport} className="space-y-3">
-                                    <div className="flex items-baseline gap-2">
-                                        <h3 className="text-sm font-semibold text-slate-200 tracking-wide">
-                                            {sport}
-                                        </h3>
-                                        <span className="text-xs text-slate-500 tabular-nums">
-                                            ({games.length})
-                                        </span>
-                                    </div>
+  // Load lightweight user-specific metadata separately (non-blocking, strict .limit(10) on pending bets, no onSnapshot)
+  useEffect(() => {
+    if (!user || !firestore) return;
 
-                                    {/* Live / Final Games - Denser Grid */}
-                                    {games.filter(g => g.statusState === 'in' || g.statusState === 'post').length > 0 && (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
-                                            {games
-                                                .filter(g => g.statusState === 'in' || g.statusState === 'post')
-                                                .map((game) => (
-                                                    <GameCard
-                                                        key={`${game.id}-${game.homeTeam.name}`}
-                                                        game={game}
-                                                        onGameClick={setSelectedGame}
-                                                        hasActiveBet={!!game.oddsApiId && activeBetGameIds.has(game.oddsApiId)}
-                                                    />
-                                                ))}
-                                        </div>
-                                    )}
+    const now = Date.now();
+    if (
+      clientUserMetaCache &&
+      clientUserMetaCache.uid === user.uid &&
+      now - clientUserMetaCache.fetchedAt < CLIENT_CACHE_TTL_MS
+    ) {
+      setFavoriteTeams(clientUserMetaCache.favoriteTeams);
+      setProfileFavoriteLeagues(clientUserMetaCache.favoriteLeagues);
+      setActiveBetGameIdsArray(clientUserMetaCache.activeBetGameIds);
+      return;
+    }
 
-                                    {/* Upcoming Games - Clean 2-Column Odds Grid */}
-                                    {games.filter(g => g.statusState !== 'in' && g.statusState !== 'post').length > 0 && (
-                                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                                            {games
-                                                .filter(g => g.statusState !== 'in' && g.statusState !== 'post')
-                                                .map((game) => (
-                                                    <GameCard
-                                                        key={`${game.id}-${game.homeTeam.name}`}
-                                                        game={game}
-                                                        onGameClick={setSelectedGame}
-                                                        hasActiveBet={!!game.oddsApiId && activeBetGameIds.has(game.oddsApiId)}
-                                                    />
-                                                ))}
-                                        </div>
-                                    )}
-                                </section>
-                            ))
-                        ) : (
-                            <div className="flex flex-col items-center justify-center py-20 text-center gap-4 bg-slate-900/20 rounded-xl border border-slate-800/80">
-                                <Activity className="h-10 w-10 text-slate-700" />
-                                <div className="space-y-1">
-                                    <h3 className="text-base font-semibold text-slate-300">No scheduled games found</h3>
-                                    <p className="text-sm text-slate-500 max-w-[280px]">
-                                        Try selecting a different date or sport category.
-                                    </p>
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                </div>
-            )}
-            <GameDetailModal game={selectedGame} isOpen={!!selectedGame} onClose={() => setSelectedGame(null)} />
-        </>
+    let cancelled = false;
+
+    const userDocPromise = getDoc(doc(firestore, 'users', user.uid))
+      .then(snap => (snap.exists() ? (snap.data() as UserProfile) : null))
+      .catch(() => null);
+
+    const pendingBetsPromise = getDocs(
+      query(
+        collection(firestore, 'users', user.uid, 'bets'),
+        where('status', '==', 'pending'),
+        limit(10)
+      )
+    )
+      .then(snap => snap.docs.map(d => ({ ...(d.data() as UserBet), id: d.id })))
+      .catch(() => [] as UserBet[]);
+
+    Promise.all([userDocPromise, pendingBetsPromise]).then(([profile, pendingBets]) => {
+      if (cancelled) return;
+      const favTeams = profile?.favoriteTeams || [];
+      const favLeagues = profile?.favoriteLeagues || [];
+      const betGameIds = extractActiveBetGameIds(pendingBets);
+
+      clientUserMetaCache = {
+        uid: user.uid,
+        favoriteTeams: favTeams,
+        favoriteLeagues: favLeagues,
+        activeBetGameIds: betGameIds,
+        fetchedAt: Date.now(),
+      };
+
+      setFavoriteTeams(favTeams);
+      setProfileFavoriteLeagues(favLeagues);
+      setActiveBetGameIdsArray(betGameIds);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, firestore]);
+
+  const activeBetGameIds = useMemo(() => new Set(activeBetGameIdsArray), [activeBetGameIdsArray]);
+
+  const favoriteLeagues = useMemo(
+    () => Array.from(new Set([...profileFavoriteLeagues, ...localFavoriteLeagues])),
+    [profileFavoriteLeagues, localFavoriteLeagues]
+  );
+
+  const handleToggleFavoriteLeague = async (league: string, e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    const isCurrentlyFavorite = favoriteLeagues.includes(league);
+    const updated = isCurrentlyFavorite
+      ? favoriteLeagues.filter(l => l !== league)
+      : [...favoriteLeagues, league];
+
+    setLocalFavoriteLeagues(updated);
+    setProfileFavoriteLeagues(prev =>
+      isCurrentlyFavorite ? prev.filter(l => l !== league) : Array.from(new Set([...prev, league]))
     );
+    if (clientUserMetaCache && user && clientUserMetaCache.uid === user.uid) {
+      clientUserMetaCache = {
+        ...clientUserMetaCache,
+        favoriteLeagues: updated,
+      };
+    }
+
+    try {
+      localStorage.setItem('sharpsim_favorite_leagues', JSON.stringify(updated));
+    } catch {
+      // Ignore storage errors
+    }
+
+    toast({
+      title: isCurrentlyFavorite ? 'Removed from Favorites' : 'Added to Favorites',
+      description: isCurrentlyFavorite
+        ? `${league} removed from your favorite leagues.`
+        : `${league} is now in your favorite leagues!`,
+    });
+
+    if (user && firestore) {
+      try {
+        const userRef = doc(firestore, 'users', user.uid);
+        await updateDoc(userRef, {
+          favoriteLeagues: isCurrentlyFavorite ? arrayRemove(league) : arrayUnion(league),
+        });
+      } catch (err) {
+        console.warn('Failed to update favoriteLeagues in Firestore:', err);
+      }
+    }
+  };
+
+  const filteredAndSortedGames = useMemo(() => {
+    const now = new Date();
+    const staleCutoff = now.getTime() - 12 * 60 * 60 * 1000;
+    const selectedDay = dateOptions.find(o => o.offset === selectedDateOffset);
+    const todayStr = now.toLocaleDateString('en-CA');
+
+    return mergedGames
+      .filter(game => {
+        if (selectedCategory === 'Favorites') {
+          const isFavTeam =
+            favoriteTeams.includes(game.homeTeam.name) || favoriteTeams.includes(game.awayTeam.name);
+          const isFavLeague = favoriteLeagues.includes(game.sport);
+          if (!isFavTeam && !isFavLeague) return false;
+        } else if (selectedCategory !== 'All') {
+          if (selectedCategory === 'Soccer') {
+            if (!['EPL', 'MLS', 'UCL'].includes(game.sport)) return false;
+            if (selectedSoccerLeague !== 'All' && game.sport !== selectedSoccerLeague) return false;
+          } else if (game.sport !== selectedCategory) {
+            return false;
+          }
+        }
+
+        if (selectedCategory === 'NCAAM' && selectedConference !== 'All') {
+          if (
+            game.homeTeam.conference !== selectedConference &&
+            game.awayTeam.conference !== selectedConference
+          ) {
+            return false;
+          }
+        }
+
+        const gameDate = new Date(game.startTime);
+        const gameDateStr = gameDate.toLocaleDateString('en-CA');
+        if (selectedDay && gameDateStr !== selectedDay.fullDate) {
+          return false;
+        }
+
+        if (game.statusState === 'in') return true;
+        if (selectedDateOffset === 0 && gameDate.getTime() < staleCutoff) return false;
+
+        return true;
+      })
+      .sort((a, b) => {
+        const isFavA =
+          favoriteLeagues.includes(a.sport) ||
+          favoriteTeams.includes(a.homeTeam.name) ||
+          favoriteTeams.includes(a.awayTeam.name);
+        const isPriorityFavA = isFavA && new Date(a.startTime).toLocaleDateString('en-CA') === todayStr;
+
+        const isFavB =
+          favoriteLeagues.includes(b.sport) ||
+          favoriteTeams.includes(b.homeTeam.name) ||
+          favoriteTeams.includes(b.awayTeam.name);
+        const isPriorityFavB = isFavB && new Date(b.startTime).toLocaleDateString('en-CA') === todayStr;
+
+        if (isPriorityFavA !== isPriorityFavB) return isPriorityFavA ? -1 : 1;
+
+        const aHasBet = !!a.oddsApiId && activeBetGameIds.has(a.oddsApiId);
+        const bHasBet = !!b.oddsApiId && activeBetGameIds.has(b.oddsApiId);
+        if (aHasBet !== bHasBet) return aHasBet ? -1 : 1;
+
+        const statusOrder: Record<string, number> = { in: 1, pre: 2, post: 3 };
+        const aStatus = a.statusState ?? 'pre';
+        const bStatus = b.statusState ?? 'pre';
+        const aOrder = statusOrder[aStatus] || 4;
+        const bOrder = statusOrder[bStatus] || 4;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+
+        if (aStatus === 'post') {
+          return new Date(b.startTime).getTime() - new Date(a.startTime).getTime();
+        }
+        return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+      });
+  }, [
+    mergedGames,
+    selectedCategory,
+    selectedConference,
+    selectedSoccerLeague,
+    activeBetGameIds,
+    favoriteTeams,
+    favoriteLeagues,
+    selectedDateOffset,
+    dateOptions,
+  ]);
+
+  const groupedGames = useMemo(() => {
+    const groups: Record<string, Game[]> = {};
+    filteredAndSortedGames.forEach(game => {
+      if (!groups[game.sport]) groups[game.sport] = [];
+      groups[game.sport].push(game);
+    });
+    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
+  }, [filteredAndSortedGames]);
+
+  useEffect(() => {
+    if (selectedGame) {
+      const refreshed = filteredAndSortedGames.find(g => g.id === selectedGame.id);
+      if (refreshed && refreshed !== selectedGame) {
+        setSelectedGame(refreshed);
+      }
+    }
+  }, [filteredAndSortedGames, selectedGame]);
+
+  if (isUserLoading || !user) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-4 text-center h-64">
+        <Loader className="h-12 w-12 animate-spin text-brand-500" />
+        <h2 className="text-xl font-semibold text-foreground">Redirecting to login...</h2>
+        <p className="text-muted-foreground">Please log in to view the dashboard.</p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-6 w-full">
+        {/* Single Clean Toolbar: Sport Tabs (Left) + Inline Date Switcher (Right) */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+          <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
+            {['All', 'Favorites', 'NBA', 'NCAAM', 'MLB', 'NHL', 'NFL', 'Soccer'].map(sport => {
+              const isFav = favoriteLeagues.includes(sport);
+              const isSelected = selectedCategory === sport;
+              const isSpecial = sport === 'All' || sport === 'Favorites';
+
+              return (
+                <div key={sport} className="group relative inline-flex items-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory(sport)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                      !isSpecial ? 'group-hover:pr-6' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span>{sport}</span>
+                    {sport === 'Favorites' &&
+                      (favoriteLeagues.length > 0 || favoriteTeams.length > 0) && (
+                        <span
+                          className={`text-[10px] font-mono tabular-nums ${
+                            isSelected ? 'text-indigo-200' : 'text-slate-500'
+                          }`}
+                        >
+                          {favoriteLeagues.length + favoriteTeams.length}
+                        </span>
+                      )}
+                  </button>
+                  {!isSpecial && (
+                    <button
+                      type="button"
+                      title={isFav ? `Remove ${sport} from favorites` : `Favorite ${sport}`}
+                      onClick={e => handleToggleFavoriteLeague(sport, e)}
+                      className={`absolute right-1 top-1/2 -translate-y-1/2 p-0.5 transition-opacity ${
+                        isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      <Star
+                        className={`w-3 h-3 transition-colors ${
+                          isFav
+                            ? isSelected
+                              ? 'fill-indigo-200 text-indigo-200'
+                              : 'fill-amber-400 text-amber-400'
+                            : isSelected
+                              ? 'text-indigo-200 hover:text-white'
+                              : 'text-slate-500 hover:text-amber-400'
+                        }`}
+                      />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Compact Inline Segmented Date Switcher */}
+          <div className="inline-flex items-center gap-0.5 bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit shrink-0">
+            {dateOptions.map(opt => (
+              <button
+                key={opt.offset}
+                type="button"
+                onClick={() => setSelectedDateOffset(opt.offset)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  selectedDateOffset === opt.offset
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {selectedCategory === 'NCAAM' && (
+          <div className="inline-flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
+            {['All', 'ACC', 'Big 10', 'Big 12', 'SEC'].map(conf => (
+              <button
+                key={conf}
+                type="button"
+                onClick={() => setSelectedConference(conf)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  selectedConference === conf
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                {conf}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {selectedCategory === 'Soccer' && (
+          <div className="inline-flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
+            {['All', 'EPL', 'MLS', 'UCL'].map(league => {
+              const isFav = favoriteLeagues.includes(league);
+              const isSelected = selectedSoccerLeague === league;
+              return (
+                <div key={league} className="group relative inline-flex items-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSoccerLeague(league)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                      league !== 'All' ? 'group-hover:pr-6' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    }`}
+                  >
+                    {league}
+                  </button>
+                  {league !== 'All' && (
+                    <button
+                      type="button"
+                      title={isFav ? `Remove ${league} from favorites` : `Favorite ${league}`}
+                      onClick={e => handleToggleFavoriteLeague(league, e)}
+                      className={`absolute right-1 top-1/2 -translate-y-1/2 p-0.5 transition-opacity ${
+                        isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      <Star
+                        className={`w-3 h-3 transition-colors ${
+                          isFav
+                            ? isSelected
+                              ? 'fill-indigo-200 text-indigo-200'
+                              : 'fill-amber-400 text-amber-400'
+                            : isSelected
+                              ? 'text-indigo-200 hover:text-white'
+                              : 'text-slate-500 hover:text-amber-400'
+                        }`}
+                      />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-8">
+          {isLoadingGames && mergedGames.length === 0 ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-44 w-full rounded-xl bg-slate-900/40" />
+              ))}
+            </div>
+          ) : filteredAndSortedGames.length > 0 ? (
+            groupedGames.map(([sport, games]) => (
+              <section key={sport} className="space-y-3">
+                <div className="flex items-baseline gap-2">
+                  <h3 className="text-sm font-semibold text-slate-200 tracking-wide">{sport}</h3>
+                  <span className="text-xs text-slate-500 tabular-nums">({games.length})</span>
+                </div>
+
+                {games.filter(g => g.statusState === 'in' || g.statusState === 'post').length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
+                    {games
+                      .filter(g => g.statusState === 'in' || g.statusState === 'post')
+                      .map(game => (
+                        <GameCard
+                          key={`${game.id}-${game.homeTeam.name}`}
+                          game={game}
+                          onGameClick={setSelectedGame}
+                          hasActiveBet={!!game.oddsApiId && activeBetGameIds.has(game.oddsApiId)}
+                        />
+                      ))}
+                  </div>
+                )}
+
+                {games.filter(g => g.statusState !== 'in' && g.statusState !== 'post').length > 0 && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                    {games
+                      .filter(g => g.statusState !== 'in' && g.statusState !== 'post')
+                      .map(game => (
+                        <GameCard
+                          key={`${game.id}-${game.homeTeam.name}`}
+                          game={game}
+                          onGameClick={setSelectedGame}
+                          hasActiveBet={!!game.oddsApiId && activeBetGameIds.has(game.oddsApiId)}
+                        />
+                      ))}
+                  </div>
+                )}
+              </section>
+            ))
+          ) : (
+            <div className="flex flex-col items-center justify-center py-20 text-center gap-4 bg-slate-900/20 rounded-xl border border-slate-800/80">
+              <Activity className="h-10 w-10 text-slate-700" />
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-slate-300">No scheduled games found</h3>
+                <p className="text-sm text-slate-500 max-w-[280px]">
+                  Try selecting a different date or sport category.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      <GameDetailModal
+        game={selectedGame}
+        isOpen={!!selectedGame}
+        onClose={() => setSelectedGame(null)}
+      />
+    </>
+  );
 }

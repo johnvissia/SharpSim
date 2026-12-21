@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import {
   Loader2,
   AlertCircle,
@@ -13,6 +14,7 @@ import {
   ChevronRight,
   Check,
   BarChart3,
+  Layers,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -618,6 +620,33 @@ export default function PlayerPropsPage() {
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [rosterMap, setRosterMap] = useState<Record<string, PlayerMeta>>({});
   const [logoIndex, setLogoIndex] = useState<Map<string, string>>(new Map());
+  const cachedSlatePropsRef = useRef<LoadedProp[] | null>(null);
+  const slatePropsPromiseRef = useRef<Promise<LoadedProp[]> | null>(null);
+
+  const loadCachedSlateProps = useCallback(async (): Promise<LoadedProp[]> => {
+    if (cachedSlatePropsRef.current) return cachedSlatePropsRef.current;
+    if (slatePropsPromiseRef.current) return slatePropsPromiseRef.current;
+
+    slatePropsPromiseRef.current = fetch('/api/player-props')
+      .then(async res => {
+        if (!res.ok) return [];
+        const data = await res.json().catch(() => null);
+        const list: LoadedProp[] = Array.isArray(data?.props) ? data.props : [];
+        cachedSlatePropsRef.current = list;
+        return list;
+      })
+      .catch(() => [])
+      .finally(() => {
+        slatePropsPromiseRef.current = null;
+      });
+
+    return slatePropsPromiseRef.current;
+  }, []);
+
+  // Warm the shared 5-minute server cache once on mount (0 direct Firestore player_props reads)
+  useEffect(() => {
+    loadCachedSlateProps();
+  }, [loadCachedSlateProps]);
 
   useEffect(() => {
     fetchAllTeamLogos()
@@ -834,6 +863,39 @@ export default function PlayerPropsPage() {
       loadRostersForGame(game);
 
       try {
+        // 1. Serve from shared 5-minute /api/player-props cache first (0 extra Firestore / Odds API cost)
+        if (!forceRefresh) {
+          const allCached = await loadCachedSlateProps();
+          const hNorm = normalizeLogoKey(game.homeTeam);
+          const aNorm = normalizeLogoKey(game.awayTeam);
+          const homeLast = game.homeTeam.toLowerCase().split(' ').pop() || '';
+          const awayLast = game.awayTeam.toLowerCase().split(' ').pop() || '';
+
+          const matched = allCached.filter((p: any) => {
+            if (p.sport && p.sport.toUpperCase() !== game.sport) return false;
+            if (p.gameId && p.gameId === game.id) return true;
+            if (p.matchup && hNorm && aNorm) {
+              const mNorm = normalizeLogoKey(p.matchup);
+              if (mNorm.includes(hNorm) && mNorm.includes(aNorm)) return true;
+              const mLower = String(p.matchup).toLowerCase();
+              return Boolean(
+                homeLast.length > 2 &&
+                  awayLast.length > 2 &&
+                  mLower.includes(homeLast) &&
+                  mLower.includes(awayLast)
+              );
+            }
+            return false;
+          });
+
+          if (matched.length > 0) {
+            setLoadedProps(matched);
+            setPropsSource('cache');
+            return;
+          }
+        }
+
+        // 2. Fallback to live fetch-game-props when game isn't cached yet or user clicks Refresh Lines
         const params = new URLSearchParams({
           eventId: game.id,
           sport: game.sport,
@@ -851,6 +913,9 @@ export default function PlayerPropsPage() {
         const props: LoadedProp[] = Array.isArray(data.props) ? data.props : [];
         setLoadedProps(props);
         setPropsSource(data.source === 'cache' ? 'cache' : 'live');
+        if (forceRefresh) {
+          cachedSlatePropsRef.current = null;
+        }
 
         if (forceRefresh && props.length > 0) {
           toast({ title: 'Props Refreshed', description: `Loaded ${props.length} lines.` });
@@ -861,7 +926,7 @@ export default function PlayerPropsPage() {
         setPropsLoading(false);
       }
     },
-    [loadRostersForGame, toast]
+    [loadCachedSlateProps, loadRostersForGame, toast]
   );
 
   /**
@@ -1148,16 +1213,25 @@ export default function PlayerPropsPage() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={propsLoading}
-            onClick={() => loadPropsForGame(selectedGame, true)}
-            className="border-slate-800 bg-transparent hover:bg-slate-900 text-slate-300 hover:text-white text-xs font-medium h-8 px-2.5 sm:px-3 shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 sm:mr-1.5 ${propsLoading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Refresh Lines</span>
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/parlay-builder"
+              className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-800 bg-[#0f121b] hover:bg-slate-900 hover:border-indigo-500/60 text-xs font-medium text-slate-300 hover:text-white transition-colors shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Parlay Builder</span>
+            </Link>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={propsLoading}
+              onClick={() => loadPropsForGame(selectedGame, true)}
+              className="border-slate-800 bg-transparent hover:bg-slate-900 text-slate-300 hover:text-white text-xs font-medium h-8 px-2.5 sm:px-3 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 sm:mr-1.5 ${propsLoading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh Lines</span>
+            </Button>
+          </div>
         </header>
 
         {/* Body */}
@@ -1375,9 +1449,18 @@ export default function PlayerPropsPage() {
   return (
     <div className="container mx-auto p-4 md:p-8 max-w-7xl space-y-6">
       <header className="space-y-4">
-        <h1 className="text-3xl font-bold tracking-tight text-white">
-          Player Props
-        </h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-3xl font-bold tracking-tight text-white">
+            Player Props
+          </h1>
+          <Link
+            href="/parlay-builder"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-800 bg-[#0f121b] hover:bg-slate-900 hover:border-indigo-500/60 text-xs font-medium text-slate-300 hover:text-white transition-colors shrink-0"
+          >
+            <Layers className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Parlay Builder</span>
+          </Link>
+        </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <Tabs

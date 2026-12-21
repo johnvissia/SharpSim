@@ -2,6 +2,6 @@ allowBuilds:
   '@firebase/util': false
   esbuild: false
   protobufjs: false
-  puppeteer: set this to true or false
+  puppeteer: true
   sharp: false
-  tesseract.js: set this to true or false
+  tesseract.js: true

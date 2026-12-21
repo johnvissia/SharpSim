@@ -101,8 +101,8 @@ export async function GET(request: NextRequest) {
                     }
                 },
                 injuries: {
-                    home: [{ name: homeInfo.startingQB.name, status: 'Healthy', impact: 'Starting QB' }],
-                    away: [{ name: awayInfo.startingQB.name, status: 'Healthy', impact: 'Starting QB' }],
+                    home: [],
+                    away: [],
                 },
                 bestBet: {
                     selection: cachedDoc.bestBetSelection,
@@ -190,8 +190,8 @@ export async function GET(request: NextRequest) {
                 }
             },
             injuries: {
-                home: [{ name: homeInfo.startingQB.name, status: 'Healthy', impact: 'Starting QB' }],
-                away: [{ name: awayInfo.startingQB.name, status: 'Healthy', impact: 'Starting QB' }],
+                home: [],
+                away: [],
             }
         });
     } catch (e: any) {

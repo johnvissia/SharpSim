@@ -129,7 +129,7 @@ const TAB_INSTRUCTIONS: TabInstruction[] = [
   },
   {
     key: 'props',
-    match: (path) => path === '/player-props' || path === '/prop-hub',
+    match: (path) => path === '/player-props',
     icon: Target,
     title: 'Player Props: Trends, Splits & Projections',
     badge: 'Quick Guide',

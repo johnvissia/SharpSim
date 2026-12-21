@@ -1,12 +1,15 @@
 'use client';
 
 import { useMemo, useState, useEffect } from 'react';
-import { collection, query, orderBy } from 'firebase/firestore';
+import { collection, query } from 'firebase/firestore';
 import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { useAppMode } from '@/context/AppModeContext';
+import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { UserBet, CompletedGame } from '@/lib/types';
-import { Ticket, ChevronLeft, ChevronRight, Loader, RefreshCw } from 'lucide-react';
+import type { UserBet } from '@/lib/types';
+import { isRealMoneyBet, canDeleteSimBet } from '@/lib/bet-utils';
+import { Ticket, ChevronLeft, ChevronRight, Loader } from 'lucide-react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { format, isSameDay, addDays, subDays } from 'date-fns';
 import { BetTicket } from '@/components/bets/bet-ticket';
@@ -18,54 +21,49 @@ import { useRouter } from 'next/navigation';
 
 export default function MyPicksPage() {
   const { user, isUserLoading } = useUser();
+  const { isRealMoneyMode } = useAppMode();
   const firestore = useFirestore();
   const router = useRouter();
   const { toast } = useToast();
   const [selectedDate, setSelectedDate] = useState<Date>();
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [deletingBetId, setDeletingBetId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const triggerBetSync = async (showToast = false) => {
-    if (!user?.uid) return;
-    setIsSyncing(true);
+  // Periodically refresh current time so the delete button disappears automatically at kickoff/tipoff
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleDeleteBet = async (bet: UserBet) => {
+    if (!user) return;
+    setDeletingBetId(bet.id);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const res = await fetch(`/api/sync-user-bets?userId=${user.uid}`, {
-        signal: controller.signal,
-      }).catch((err) => {
-        console.warn("[MyPicks] Bet sync network issue:", err.message || err);
-        return null;
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/user/delete-bet', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ betId: bet.id }),
       });
-
-      clearTimeout(timeoutId);
-
-      if (res && res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && showToast) {
-          if (data.gradedCount > 0) {
-            toast({
-              title: "Picks Graded",
-              description: `Graded ${data.gradedCount} pick(s). ${data.totalPayout > 0 ? `+${data.totalPayout} coins credited!` : ''}`,
-            });
-          } else {
-            toast({
-              title: "Sync Complete",
-              description: "All pending picks checked against latest game scores.",
-            });
-          }
-        }
-      } else if (showToast && res && !res.ok) {
-        toast({
-          title: "Sync Warning",
-          description: "Could not sync picks right now. Please try again in a moment.",
-          variant: "destructive",
-        });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || 'Could not delete pick.');
       }
+      toast({
+        title: bet.betType === 'parlay' ? 'Parlay Deleted' : 'Pick Deleted',
+        description: `Refunded ${Number(data.refunded ?? bet.stake).toFixed(2)} coins to your simulation balance.`,
+      });
     } catch (err: any) {
-      console.warn("[MyPicks] Gracefully handled sync exception:", err);
+      toast({
+        variant: 'destructive',
+        title: 'Delete Failed',
+        description: err?.message || 'Could not delete this pick.',
+      });
     } finally {
-      setIsSyncing(false);
+      setDeletingBetId(null);
     }
   };
 
@@ -92,8 +90,13 @@ export default function MyPicksPage() {
 
 
 
+  const modeBets = useMemo(() => {
+    if (!bets) return [];
+    return bets.filter(bet => isRealMoneyBet(bet) === isRealMoneyMode);
+  }, [bets, isRealMoneyMode]);
+
   const filteredBets = useMemo(() => {
-    if (!bets || !selectedDate) return [];
+    if (!selectedDate) return [];
     
     const isViewingToday = isSameDay(selectedDate, new Date());
 
@@ -110,11 +113,11 @@ export default function MyPicksPage() {
         return bet.commenceTime ? isSameDay(new Date(bet.commenceTime), selectedDate) : false;
       };
 
-      const pendingBetsForToday = bets.filter(bet => 
+      const pendingBetsForToday = modeBets.filter(bet => 
         bet.status === 'pending' && isGameToday(bet)
       );
       
-      const settledBetsForToday = bets.filter(bet => 
+      const settledBetsForToday = modeBets.filter(bet => 
         bet.status !== 'pending' && isSameDay(new Date(bet.placedAt), selectedDate)
       );
       
@@ -126,7 +129,7 @@ export default function MyPicksPage() {
 
     } else {
       // On a past day's view, show ONLY bets placed on that day.
-      betsToShow = bets.filter(bet => isSameDay(new Date(bet.placedAt), selectedDate));
+      betsToShow = modeBets.filter(bet => isSameDay(new Date(bet.placedAt), selectedDate));
     }
     
     // Sort whatever list we ended up with.
@@ -143,11 +146,11 @@ export default function MyPicksPage() {
     });
 
     return betsToShow;
-  }, [bets, selectedDate]);
+  }, [modeBets, selectedDate]);
 
   const dailyNet = useMemo(() => {
-    if (!bets || !selectedDate) return 0;
-    const betsForDate = bets.filter(bet => isSameDay(new Date(bet.placedAt), selectedDate));
+    if (!selectedDate) return 0;
+    const betsForDate = modeBets.filter(bet => isSameDay(new Date(bet.placedAt), selectedDate));
     
     return betsForDate.reduce((acc, bet) => {
       if (bet.status === 'won') {
@@ -158,7 +161,7 @@ export default function MyPicksPage() {
       }
       return acc;
     }, 0);
-  }, [bets, selectedDate]);
+  }, [modeBets, selectedDate]);
 
 
   if (isUserLoading || !user) {
@@ -213,10 +216,36 @@ export default function MyPicksPage() {
             Track your active and settled bets here. Picks are graded automatically by the daily system engine.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-400 inline-flex items-center gap-1.5 bg-slate-900/80 px-3 py-1.5 rounded-lg border border-slate-800">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-            Automated Daily Grading
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex items-center bg-[#0f121b] border border-slate-800 rounded-lg p-0.5">
+            <Link
+              href="/my-picks"
+              className="px-3 py-1 rounded-md text-xs font-semibold bg-indigo-600 text-white"
+            >
+              Picks
+            </Link>
+            <Link
+              href="/stats"
+              className="px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition-colors"
+            >
+              Stats
+            </Link>
+          </div>
+          <span
+            className={cn(
+              "text-xs inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium",
+              isRealMoneyMode
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                : "bg-indigo-500/10 border-indigo-500/30 text-indigo-300"
+            )}
+          >
+            <span
+              className={cn(
+                "w-2 h-2 rounded-full",
+                isRealMoneyMode ? "bg-emerald-400" : "bg-indigo-400"
+              )}
+            />
+            {isRealMoneyMode ? 'Live Mode' : 'Simulation Mode'}
           </span>
         </div>
       </header>
@@ -230,10 +259,13 @@ export default function MyPicksPage() {
               {format(selectedDate, 'MMM d, yyyy')}
             </h2>
             <p className={cn(
-                "font-semibold text-sm",
+                "font-semibold text-sm tabular-nums",
                 dailyNet > 0 ? "text-green-500" : dailyNet < 0 ? "text-destructive" : "text-muted-foreground"
             )}>
-                {dailyNet > 0 ? '+' : ''}{dailyNet.toFixed(2)} Coins
+                {dailyNet > 0 ? '+' : ''}
+                {isRealMoneyMode
+                  ? `${dailyNet < 0 ? '-' : ''}$${Math.abs(dailyNet).toFixed(2)}`
+                  : `${dailyNet.toFixed(2)} Coins`}
             </p>
         </div>
         <Button variant="outline" size="icon" onClick={() => setSelectedDate(addDays(selectedDate, 1))}>
@@ -245,12 +277,21 @@ export default function MyPicksPage() {
         {filteredBets.length === 0 ? (
             <Card className="col-span-full">
                 <CardContent className="p-6 text-center text-muted-foreground">
-                    No active bets or slips for this date.
+                    {isRealMoneyMode
+                      ? 'No live real-money picks logged for this date.'
+                      : 'No simulation picks or slips for this date.'}
                 </CardContent>
             </Card>
         ) : (
             filteredBets.map(bet => (
-                <BetTicket key={bet.id} bet={bet} />
+                <BetTicket
+                  key={bet.id}
+                  bet={bet}
+                  isRealMoneyMode={isRealMoneyMode}
+                  canDelete={!isRealMoneyMode && canDeleteSimBet(bet, nowMs)}
+                  isDeleting={deletingBetId === bet.id}
+                  onDelete={handleDeleteBet}
+                />
             ))
         )}
       </div>

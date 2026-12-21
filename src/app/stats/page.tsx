@@ -250,6 +250,20 @@ export default function StatsPage() {
                         <h1 className="text-4xl font-black text-foreground tracking-tighter">Performance Ledger</h1>
                         <p className="text-muted-foreground mt-1 font-medium">Data-driven insights for all bets.</p>
                     </div>
+                    <div className="inline-flex items-center bg-[#0f121b] border border-slate-800 rounded-lg p-0.5">
+                        <Link
+                            href="/my-picks"
+                            className="px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                        >
+                            Picks
+                        </Link>
+                        <Link
+                            href="/stats"
+                            className="px-3 py-1 rounded-md text-xs font-semibold bg-indigo-600 text-white"
+                        >
+                            Stats
+                        </Link>
+                    </div>
                 </div>
             </header>
 

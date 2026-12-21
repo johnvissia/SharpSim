@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Game } from '@/lib/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, ChevronRight, Lock, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
+import { Loader2, ChevronRight, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
 import { GameDetailSheet } from '@/components/dashboard/GameDetailSheet';
 
 interface PredictionData {
@@ -130,28 +130,26 @@ export function ModelPredictionCard({
 
     const pointsEdge = hasMarketSpread ? Math.abs(marketSpread - projectedSpread).toFixed(1) : null;
 
-    // Visual theme per bet signal tier
-    const isElite = prediction.betSignal?.includes('ELITE');
-    const isStrong = prediction.betSignal?.includes('STRONG');
-    const isPlayable = prediction.betSignal?.includes('PLAYABLE');
+    // Visual theme per bet signal tier (flat dark UI, no neon glows)
+    const isHigh = prediction.betSignal?.includes('ELITE') || prediction.betSignal?.includes('HIGH');
+    const isMed = prediction.betSignal?.includes('STRONG') || prediction.betSignal?.includes('PLAYABLE') || prediction.betSignal?.includes('MED');
+    const ratingLabel = isHigh ? 'High Edge' : isMed ? 'Med Edge' : 'No Play';
 
-    const cardBorderGlow = isElite
-        ? 'border-emerald-500/50 hover:border-emerald-400 shadow-[0_0_20px_-6px_rgba(16,185,129,0.22)]'
-        : isStrong
-        ? 'border-indigo-500/50 hover:border-indigo-400 shadow-[0_0_20px_-6px_rgba(99,102,241,0.22)]'
-        : isPlayable
-        ? 'border-amber-500/40 hover:border-amber-400/80 shadow-[0_0_20px_-6px_rgba(245,158,11,0.18)]'
-        : 'border-slate-800 hover:border-slate-700/80 shadow-sm';
+    const cardBorderGlow = 'border-slate-800/90 hover:border-slate-700';
 
-    const heroGradient = isElite
-        ? 'from-emerald-950/40 via-emerald-900/15 to-slate-900/60 border-emerald-500/30'
-        : isStrong
-        ? 'from-indigo-950/40 via-indigo-900/15 to-slate-900/60 border-indigo-500/30'
-        : isPlayable
-        ? 'from-amber-950/30 via-amber-900/10 to-slate-900/60 border-amber-500/30'
-        : 'from-slate-950/60 to-slate-900/60 border-slate-800/60';
+    const heroGradient = isHigh
+        ? 'from-emerald-950/25 via-[#0f121b] to-[#0f121b] border-emerald-500/25'
+        : isMed
+        ? 'from-indigo-950/25 via-[#0f121b] to-[#0f121b] border-indigo-500/25'
+        : 'from-[#0b0e17] to-[#0b0e17] border-slate-800/70';
 
-    const totalInjuries = (injuries.home?.length || 0) + (injuries.away?.length || 0);
+    const realInjuriesHome = (injuries.home || []).filter(
+        i => i.status?.toLowerCase() !== 'healthy' && i.impact?.toLowerCase() !== 'starting qb'
+    );
+    const realInjuriesAway = (injuries.away || []).filter(
+        i => i.status?.toLowerCase() !== 'healthy' && i.impact?.toLowerCase() !== 'starting qb'
+    );
+    const totalInjuries = realInjuriesHome.length + realInjuriesAway.length;
 
     return (
         <>
@@ -186,23 +184,20 @@ export function ModelPredictionCard({
                                 Locked
                             </Badge>
                         )}
-                        {prediction.betSignal && prediction.betSignal !== 'No Play' ? (
+                        {isHigh || isMed ? (
                             <Badge
                                 variant="outline"
-                                className={`text-[10px] font-bold uppercase py-0 px-2 flex items-center gap-1 ${
-                                    isElite
-                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                        : isStrong
-                                        ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
-                                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                className={`text-[10px] font-semibold py-0 px-2 ${
+                                    isHigh
+                                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                                        : 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25'
                                 }`}
                             >
-                                {isElite && <Sparkles className="w-2.5 h-2.5" />}
-                                {prediction.betSignal}
+                                {ratingLabel}
                             </Badge>
                         ) : (
-                            <Badge variant="outline" className="bg-slate-800 text-slate-400 border-slate-700 text-[10px] py-0 px-2 font-medium">
-                                No Edge
+                            <Badge variant="outline" className="bg-slate-800/70 text-slate-400 border-slate-700/70 text-[10px] py-0 px-2 font-medium">
+                                No Play
                             </Badge>
                         )}
                     </div>
@@ -292,8 +287,8 @@ export function ModelPredictionCard({
                                 </div>
                                 <div className="flex flex-wrap gap-1.5">
                                     {[
-                                        ...injuries.away.map(inj => ({ ...inj, team: game.awayTeam.name })),
-                                        ...injuries.home.map(inj => ({ ...inj, team: game.homeTeam.name }))
+                                        ...realInjuriesAway.map(inj => ({ ...inj, team: game.awayTeam.name })),
+                                        ...realInjuriesHome.map(inj => ({ ...inj, team: game.homeTeam.name }))
                                     ].slice(0, 3).map((inj, idx) => (
                                         <span
                                             key={idx}

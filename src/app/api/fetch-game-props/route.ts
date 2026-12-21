@@ -1,6 +1,10 @@
 // src/app/api/fetch-game-props/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import { resilientGetCollection, batchSetRestDocs } from '@/lib/firestore-rest';
+import { batchSetRestDocs } from '@/lib/firestore-rest';
+import {
+  getCachedUpcomingPlayerProps,
+  invalidatePlayerPropsCache,
+} from '@/lib/player-props-cache';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,10 +99,11 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // 1. FAST CACHE CHECK: Query Firestore pre-synced props first (0 Odds API cost)
+    // 1. FAST SHARED CACHE CHECK: Use 5-minute cached upcoming props (0 Odds API cost, minimal Firestore reads)
     if (!forceRefresh) {
       try {
-        const cachedProps = await resilientGetCollection<any>('player_props', 3000);
+        const cachedPayload = await getCachedUpcomingPlayerProps();
+        const cachedProps = cachedPayload.props;
         const hNorm = normalizeTeam(homeTeam);
         const aNorm = normalizeTeam(awayTeam);
         const matched = cachedProps.filter(p => {
@@ -116,25 +121,23 @@ export async function GET(request: NextRequest) {
         });
 
         if (matched.length > 0) {
-          console.log(`⚡ Serving ${matched.length} ${sport} player props directly from Firestore cache (0 API quota used)`);
-          const normalized = matched.map(p => {
-            const rawKey = p.marketKey || p.market || '';
-            const baseKey = getBaseMarketKey(rawKey).toLowerCase().replace(/\s+/g, '_');
-            return {
-              ...p,
-              market: baseKey,
-              isAlt: Boolean(p.isAlt) || isAlternateMarket(rawKey),
-            };
-          });
-          return NextResponse.json({
-            success: true,
-            props: normalized,
-            count: normalized.length,
-            source: 'cache'
-          });
+          console.log(`Serving ${matched.length} ${sport} player props from shared 5m cache (0 API quota used)`);
+          return NextResponse.json(
+            {
+              success: true,
+              props: matched,
+              count: matched.length,
+              source: 'cache',
+            },
+            {
+              headers: {
+                'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+              },
+            }
+          );
         }
       } catch (cacheErr: any) {
-        console.warn('Firestore player_props cache check skipped:', cacheErr.message);
+        console.warn('Shared player_props cache check skipped:', cacheErr.message);
       }
     }
     
@@ -354,7 +357,9 @@ export async function GET(request: NextRequest) {
           updatedAt: new Date().toISOString()
         }
       }));
-      batchSetRestDocs('player_props', docsToSave).catch(e => console.warn('Cache write to player_props failed:', e.message));
+      batchSetRestDocs('player_props', docsToSave)
+        .then(() => invalidatePlayerPropsCache())
+        .catch(e => console.warn('Cache write to player_props failed:', e.message));
     }
 
     return NextResponse.json({
