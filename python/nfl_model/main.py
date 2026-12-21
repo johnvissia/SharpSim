@@ -1,7 +1,7 @@
 """
 main.py
 -------
-FastAPI REST API for the NFL Predictive Simulation Model (SharpSim).
+FastAPI REST API for the NFL Predictive Simulation Model (StatLoq).
 Runs on port 8002.
 
 Endpoints:
@@ -68,7 +68,7 @@ _cached_matchups: List[NFLMatchupData] = []
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _mc_engine, _cached_matchups
-    logger.info("⚡ Initializing SharpSim NFL Monte Carlo Prediction Engine...")
+    logger.info("⚡ Initializing StatLoq NFL Monte Carlo Prediction Engine...")
     _mc_engine = NFLMonteCarloEngine(n_simulations=25000, random_seed=42)
     try:
         _cached_matchups = load_nfl_matchups()
@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="SharpSim NFL Predictive Simulation Engine",
+    title="StatLoq NFL Predictive Simulation Engine",
     description="Production-grade NFL Monte Carlo simulation engine with opponent-adjusted EPA, QB/OL adjustments, key-numbers awareness, and +EV signal generation.",
     version="1.0.0",
     lifespan=lifespan,
@@ -265,7 +265,7 @@ def predict_nfl_game(
         ml_a_odds=matchup_data.market_moneyline_away,
     )
 
-    # Return standard SharpSim schema with rich analytics
+    # Return standard StatLoq schema with rich analytics
     return {
         "matchup": f"{home_base.name} vs {away_base.name}",
         "prediction": {

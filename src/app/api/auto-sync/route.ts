@@ -16,7 +16,9 @@ export const maxDuration = 300; // Allow full pipeline execution
  * 4. Recalculate power ratings (/api/calculate-power-ratings)
  * 5. Run algorithmic prediction engines (NBA, EPL, UCL)
  * 6. Snapshot predictions & Grade finished game accuracy (/api/sync-accuracy)
- * 7. Grade pending user bets & credit payouts (/api/sync-user-bets)
+ * 7. Grade pending user bets directly from ESPN (/api/cron/grade-bets — 0 completed_player_stats reads!)
+ * 8. Rebuild single-document public feed snapshots (/api/publish-snapshots)
+ * 9. Batched 2-day rolling cleanup on completed_player_stats (/api/cleanup-player-stats)
  */
 export async function GET(request: NextRequest) {
     const authResult = await verifyApiAuth(request);
@@ -66,8 +68,10 @@ export async function GET(request: NextRequest) {
     // 1. Sync Game Odds Lines
     await runStep('syncOddsLines', `${baseUrl}/api/force-sync`);
 
-    // 2. Sync Player Props (NBA & MLB)
+    // 2. Sync Player Props (NBA, NFL, EPL)
     await runStep('syncNbaProps', `${baseUrl}/api/sync-player-props?sport=nba`, 'POST');
+    await runStep('syncNflProps', `${baseUrl}/api/sync-player-props?sport=nfl`, 'POST');
+    await runStep('syncEplProps', `${baseUrl}/api/sync-player-props?sport=epl`, 'POST');
 
     // 3. Update Injuries
     await runStep('updateInjuries', `${baseUrl}/api/update-injuries`);
@@ -83,8 +87,14 @@ export async function GET(request: NextRequest) {
     // 6. Snapshot predictions & Grade completed games
     await runStep('syncAccuracyAndGrading', `${baseUrl}/api/sync-accuracy`);
 
-    // 7. Grade pending user bets & credit payouts
-    await runStep('gradeUserBets', `${baseUrl}/api/sync-user-bets`);
+    // 7. Grade pending user bets directly via ESPN (avoids legacy completed_player_stats reads)
+    await runStep('gradeUserBets', `${baseUrl}/api/cron/grade-bets`);
+
+    // 8. Rebuild single-document public snapshots (dashboard, player_props, model_predictions)
+    await runStep('publishSnapshots', `${baseUrl}/api/publish-snapshots`, 'POST');
+
+    // 9. Batched 2-day rolling cleanup of completed_player_stats (safe Spark-tier batch size)
+    await runStep('cleanupOldPlayerStats', `${baseUrl}/api/cleanup-player-stats`, 'POST');
 
     console.log('[auto-sync] === MASTER DAILY AUTOMATED PIPELINE COMPLETE ===');
 

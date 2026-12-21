@@ -1,7 +1,7 @@
 """
 test_nfl_engine.py
 ------------------
-Comprehensive unit tests for the SharpSim NFL Predictive Simulation Model.
+Comprehensive unit tests for the StatLoq NFL Predictive Simulation Model.
 Validates:
 1. Team name & abbreviation resolution (e.g. 'DET' -> 'Detroit Lions')
 2. Opponent-adjusted EPA handicapping & QB downgrade calculations

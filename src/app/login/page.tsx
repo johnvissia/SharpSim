@@ -186,7 +186,7 @@ export default function LoginPage() {
             Login
           </CardTitle>
           <CardDescription className="text-slate-400">
-            Enter your credentials to access your SharpSim account.
+            Enter your credentials to access your StatLoq account.
           </CardDescription>
         </CardHeader>
         <CardContent>

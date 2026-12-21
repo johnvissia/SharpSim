@@ -349,7 +349,7 @@ def evaluate_betting_signals(
     nfl_spread_sd = 13.8
     z_score = round(abs(h_spread_edge) / nfl_spread_sd, 3)
 
-    # Primary recommended side and signal tier for SharpSim dashboard
+    # Primary recommended side and signal tier for StatLoq dashboard
     rec_side: Optional[str] = None
     top_tier = BetSignalTier.NO_PLAY
 

@@ -53,7 +53,7 @@ const VantageLogo = () => {
 
       <svg className="signature" viewBox="0 0 500 80">
         <text className="signature-text" x="50%" y="50%" dy=".35em" textAnchor="middle">
-          Vantage Bets
+          StatLoq
         </text>
       </svg>
 

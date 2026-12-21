@@ -4,7 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 
 export type OddsFormat = 'american' | 'decimal' | 'implied';
 
-const STORAGE_KEY = 'sharpsim_odds_format';
+const STORAGE_KEY = 'statloq_odds_format';
 
 export function americanToDecimal(americanOdds: number): number {
   if (!Number.isFinite(americanOdds) || americanOdds === 0) return 1.0;

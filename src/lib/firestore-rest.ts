@@ -1,4 +1,5 @@
 import { db } from '@/lib/firebase';
+import { assertFirestoreBudget, recordFirestoreUsage } from '@/lib/firestore-quota';
 
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498';
 const API_KEY = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUpRKM1-KZB0dg36_0WBSQE';
@@ -76,12 +77,14 @@ export async function getFirebaseAuthToken(): Promise<string> {
 }
 
 export async function getRestDoc<T = any>(collectionName: string, docId: string, authToken?: string): Promise<T | null> {
+    assertFirestoreBudget({ reads: 1 }, `rest:get:${collectionName}`);
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${encodeURIComponent(docId)}?key=${API_KEY}`;
     const headers: Record<string, string> = {};
     if (authToken) {
         headers['Authorization'] = `Bearer ${authToken}`;
     }
     const res = await fetch(url, { headers, cache: 'no-store' });
+    recordFirestoreUsage({ reads: 1, source: `rest:get:${collectionName}` });
     if (res.status === 404) return null;
     if (!res.ok) {
         throw new Error(`getRestDoc failed: ${res.statusText}`);
@@ -112,6 +115,7 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, lim
     while (results.length < limit) {
         const remaining = limit - results.length;
         const thisPageSize = Math.min(pageSize, remaining);
+        assertFirestoreBudget({ reads: thisPageSize }, `rest:list:${collectionName}`);
         const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
         const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}?key=${API_KEY}&pageSize=${thisPageSize}${tokenParam}`;
         const res = await fetch(url, {
@@ -123,6 +127,7 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, lim
         }
         const data = await res.json();
         const docs = data.documents || [];
+        recordFirestoreUsage({ reads: Math.max(1, docs.length), source: `rest:list:${collectionName}` });
         for (const d of docs) {
             const id = d.name.split('/').pop();
             const obj: any = { id };
@@ -139,6 +144,7 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, lim
 }
 
 export async function updateRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
+    assertFirestoreBudget({ writes: 1 }, `rest:update:${collectionName}`);
     const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
     const fieldPaths: string[] = [];
@@ -165,6 +171,7 @@ export async function updateRestDoc(collectionName: string, docId: string, data:
         const err = await res.text();
         throw new Error(`updateRestDoc error on ${docId}: ${res.status} ${err}`);
     }
+    recordFirestoreUsage({ writes: 1, source: `rest:update:${collectionName}` });
     return await res.json();
 }
 
@@ -173,6 +180,7 @@ export async function batchSetRestDocs(
     docs: Array<{ id: string; data: Record<string, any> }>
 ): Promise<void> {
     if (!docs || docs.length === 0) return;
+    assertFirestoreBudget({ writes: docs.length }, `rest:batchSet:${collectionName}`);
     const token = await getFirebaseAuthToken();
     const CHUNK_SIZE = 400;
 
@@ -207,10 +215,12 @@ export async function batchSetRestDocs(
             const errText = await res.text();
             throw new Error(`batchSetRestDocs error on ${collectionName}: ${res.status} ${errText}`);
         }
+        recordFirestoreUsage({ writes: chunk.length, source: `rest:batchSet:${collectionName}` });
     }
 }
 
 export async function setRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
+    assertFirestoreBudget({ writes: 1 }, `rest:set:${collectionName}`);
     const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
 
@@ -235,10 +245,12 @@ export async function setRestDoc(collectionName: string, docId: string, data: Re
         const err = await res.text();
         throw new Error(`setRestDoc error on ${docId}: ${res.status} ${err}`);
     }
+    recordFirestoreUsage({ writes: 1, source: `rest:set:${collectionName}` });
     return await res.json();
 }
 
 export async function deleteRestDoc(collectionName: string, docId: string): Promise<boolean> {
+    assertFirestoreBudget({ deletes: 1 }, `rest:delete:${collectionName}`);
     const token = await getFirebaseAuthToken();
     const docPath = `projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${encodeURIComponent(docId)}`;
     const url = `https://firestore.googleapis.com/v1/${docPath}?key=${API_KEY}`;
@@ -255,6 +267,7 @@ export async function deleteRestDoc(collectionName: string, docId: string): Prom
         const err = await res.text();
         throw new Error(`deleteRestDoc error on ${docId}: ${res.status} ${err}`);
     }
+    recordFirestoreUsage({ deletes: 1, source: `rest:delete:${collectionName}` });
     return true;
 }
 
@@ -272,11 +285,14 @@ function checkAdminSdkFailure(err: any) {
 export async function resilientGetDoc<T = any>(collectionName: string, docId: string, authToken?: string): Promise<T | null> {
     if (adminSdkAvailable !== false) {
         try {
+            assertFirestoreBudget({ reads: 1 }, `admin:get:${collectionName}`);
             const doc = await db.collection(collectionName).doc(docId).get();
+            recordFirestoreUsage({ reads: 1, source: `admin:get:${collectionName}` });
             adminSdkAvailable = true;
             if (doc.exists) return { id: doc.id, ...doc.data() } as T;
             return null;
         } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
             checkAdminSdkFailure(err);
             console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
         }
@@ -290,13 +306,16 @@ export async function resilientGetDoc<T = any>(collectionName: string, docId: st
 export async function resilientGetCollection<T = any>(collectionName: string, limit = 500): Promise<T[]> {
     if (adminSdkAvailable !== false) {
         try {
+            assertFirestoreBudget({ reads: Math.min(limit, 50) }, `admin:list:${collectionName}`);
             const snap = await db.collection(collectionName).limit(limit).get();
+            recordFirestoreUsage({ reads: Math.max(1, snap.size), source: `admin:list:${collectionName}` });
             adminSdkAvailable = true;
             return snap.docs.map(doc => ({
                 id: doc.id,
                 ...doc.data()
             })) as T[];
         } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
             checkAdminSdkFailure(err);
             console.warn(`[firestore-rest] Admin SDK failed on ${collectionName}, falling back to REST:`, err.message);
         }
@@ -310,10 +329,13 @@ export async function resilientGetCollection<T = any>(collectionName: string, li
 export async function resilientUpdateDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<void> {
     if (adminSdkAvailable !== false) {
         try {
+            assertFirestoreBudget({ writes: 1 }, `admin:update:${collectionName}`);
             await db.collection(collectionName).doc(docId).update(data);
+            recordFirestoreUsage({ writes: 1, source: `admin:update:${collectionName}` });
             adminSdkAvailable = true;
             return;
         } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
             checkAdminSdkFailure(err);
             console.warn(`[firestore-rest] Admin SDK update failed on ${docId}, falling back to REST:`, err.message);
         }
@@ -327,10 +349,13 @@ export async function resilientUpdateDoc(collectionName: string, docId: string, 
 export async function resilientSetDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<void> {
     if (adminSdkAvailable !== false) {
         try {
+            assertFirestoreBudget({ writes: 1 }, `admin:set:${collectionName}`);
             await db.collection(collectionName).doc(docId).set(data);
+            recordFirestoreUsage({ writes: 1, source: `admin:set:${collectionName}` });
             adminSdkAvailable = true;
             return;
         } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
             checkAdminSdkFailure(err);
             console.warn(`[firestore-rest] Admin SDK set failed on ${docId}, falling back to REST:`, err.message);
         }
@@ -344,10 +369,13 @@ export async function resilientSetDoc(collectionName: string, docId: string, dat
 export async function resilientDeleteDoc(collectionName: string, docId: string): Promise<void> {
     if (adminSdkAvailable !== false) {
         try {
+            assertFirestoreBudget({ deletes: 1 }, `admin:delete:${collectionName}`);
             await db.collection(collectionName).doc(docId).delete();
+            recordFirestoreUsage({ deletes: 1, source: `admin:delete:${collectionName}` });
             adminSdkAvailable = true;
             return;
         } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
             checkAdminSdkFailure(err);
             console.warn(`[firestore-rest] Admin SDK delete failed on ${docId}, falling back to REST:`, err.message);
         }

@@ -1,5 +1,7 @@
 import { unstable_cache, revalidateTag } from 'next/cache';
 import { db } from '@/lib/firebase';
+import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
+import { readSnapshot, writeSnapshot, clearSnapshotMemoryCache } from '@/lib/snapshots';
 import type { DailyGame, Game, SportName, SportsbookOdds, Team } from '@/lib/types';
 import { sportNameMapping } from '@/lib/sports';
 import { getConference } from '@/lib/ncaa-conferences';
@@ -7,9 +9,56 @@ import { power4TeamNames } from '@/lib/power-4-teams';
 import { normalizeTeamName } from '@/lib/team-names';
 
 export const DASHBOARD_CACHE_TAG = 'dashboard-slate-v2';
-export const DASHBOARD_TTL_SECONDS = 180; // 3 minutes
+export const DASHBOARD_TTL_SECONDS = 900; // 15 minutes (saves ~80% of Firestore reads vs 3m)
 const MEMORY_TTL_MS = DASHBOARD_TTL_SECONDS * 1000;
+const STATIC_META_TTL_MS = 30 * 60 * 1000; // 30 minutes for rankings & model_predictions
 const LOGO_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const LINE_LOCK_PRUNE_MS = 72 * 60 * 60 * 1000; // keep locked lines 72h past start
+const MISSING_LINES_RETRY_MS = 30 * 60 * 1000; // wait 30m before re-checking Firestore for still-unposted lines
+const LOCKED_LINE_SPORTS = new Set<SportName>(['NBA', 'NFL', 'EPL']);
+
+interface LockedGameLine {
+  id: string;
+  sport: SportName;
+  homeTeam: string;
+  awayTeam: string;
+  commenceTime: string;
+  matchupKey: string;
+  odds?: Game['odds'];
+  allOdds?: SportsbookOdds[];
+  lockedAt: number;
+}
+
+const LOCKED_LINES_GLOBAL_KEY = '__statloqLockedGameLines__';
+const LAST_DAILY_GAMES_CHECK_KEY = '__statloqLastDailyGamesCheck__';
+
+function getLockedLinesMap(): Map<string, LockedGameLine> {
+  if (!(globalThis as any)[LOCKED_LINES_GLOBAL_KEY]) {
+    (globalThis as any)[LOCKED_LINES_GLOBAL_KEY] = new Map<string, LockedGameLine>();
+  }
+  return (globalThis as any)[LOCKED_LINES_GLOBAL_KEY];
+}
+
+function getLastDailyGamesCheck(): number {
+  return Number((globalThis as any)[LAST_DAILY_GAMES_CHECK_KEY] || 0);
+}
+
+function setLastDailyGamesCheck(ts: number): void {
+  (globalThis as any)[LAST_DAILY_GAMES_CHECK_KEY] = ts;
+}
+
+function pruneLockedLines(now: number): void {
+  const map = getLockedLinesMap();
+  for (const [k, entry] of map.entries()) {
+    const startMs = new Date(entry.commenceTime).getTime();
+    if (Number.isFinite(startMs) && now - startMs > LINE_LOCK_PRUNE_MS) {
+      map.delete(k);
+    }
+  }
+}
+
+let cachedRankings: { expiresAt: number; map: Map<string, { rank: number; conference: string }> } | null = null;
+let cachedPredictions: { expiresAt: number; count: number; map: Map<string, any> } | null = null;
 
 export interface DashboardPayload {
   games: Game[];
@@ -305,42 +354,137 @@ function parseDailyGameOdds(dg: DailyGame): SportsbookOdds[] {
   return out;
 }
 
-async function computeDashboardPayload(): Promise<DashboardPayload> {
+async function computeDashboardPayload(options?: { forceRebuildFromCollections?: boolean }): Promise<DashboardPayload> {
   const now = Date.now();
+  pruneLockedLines(now);
+  const lockedLines = getLockedLinesMap();
+
+  // 1. FAST PATH: Read the single-document `snapshots/dashboard` (1 Firestore read vs ~921!)
+  if (!options?.forceRebuildFromCollections) {
+    try {
+      const snap = await readSnapshot<DashboardPayload>('dashboard');
+      if (snap?.data && Array.isArray(snap.data.games) && snap.data.games.length > 0) {
+        // Seed lockedGameLines from snapshot so subsequent builds also stay locked
+        for (const g of snap.data.games) {
+          if (!g.odds && (!g.allOdds || g.allOdds.length === 0)) continue;
+          const homeName = normalizeTeamName(g.homeTeam?.name || '');
+          const awayName = normalizeTeamName(g.awayTeam?.name || '');
+          const dateKey = getEtDateKeyFromIso(g.startTime || '');
+          const matchupKey = `${g.sport}-${homeName}-${awayName}-${dateKey}`;
+          if (!lockedLines.has(matchupKey)) {
+            lockedLines.set(matchupKey, {
+              id: g.oddsApiId || g.id,
+              sport: g.sport,
+              homeTeam: g.homeTeam.name,
+              awayTeam: g.awayTeam.name,
+              commenceTime: g.startTime,
+              matchupKey,
+              odds: g.odds,
+              allOdds: g.allOdds,
+              lockedAt: now,
+            });
+          }
+        }
+        return {
+          ...snap.data,
+          cachedAt: snap.updatedAt || snap.data.cachedAt,
+          stats: {
+            ...snap.data.stats,
+            firestoreDegraded: false,
+          },
+        };
+      }
+    } catch {
+      // Fall through to legacy collection rebuild if snapshot is unavailable
+    }
+  }
+
   // Active 3-day slate window with buffer for UTC/ET offsets
   const minIso = new Date(now - 36 * 60 * 60 * 1000).toISOString();
   const maxIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
 
-  // Run all independent data fetches in parallel
-  const [espnRes, logosRes, dailyGamesRes, rankingsRes, predsRes] = await Promise.allSettled([
+  // Fetch free ESPN schedule + logos + (stale-only) rankings/predictions first
+  const hasFreshRankings = Boolean(cachedRankings && cachedRankings.expiresAt > now);
+  const hasFreshPredictions = Boolean(cachedPredictions && cachedPredictions.expiresAt > now);
+  const allowReads = canSpendFirestore({ reads: 100 });
+
+  const [espnRes, logosRes, rankingsRes, predsRes] = await Promise.allSettled([
     fetchThreeDayEspnSchedule(),
     getServerTeamLogos(),
-    db
-      .collection('daily_games')
-      .where('commenceTime', '>=', minIso)
-      .where('commenceTime', '<=', maxIso)
-      .orderBy('commenceTime')
-      .select('sportKey', 'commenceTime', 'homeTeam', 'awayTeam', 'bookmakerOdds')
-      .get(),
-    db
-      .collection('rankings')
-      .select('teamName', 'rank', 'conference')
-      .get(),
-    db
-      .collection('model_predictions')
-      .select('gameId', 'sport', 'homeTeam', 'awayTeam', 'recommendedSide', 'projectedSpread', 'betSignal', 'zScore')
-      .get(),
+    hasFreshRankings
+      ? Promise.resolve(null)
+      : allowReads
+        ? db.collection('rankings').select('teamName', 'rank', 'conference').get()
+        : Promise.reject(new Error('Firestore daily read budget reached')),
+    hasFreshPredictions
+      ? Promise.resolve(null)
+      : allowReads
+        ? db
+            .collection('model_predictions')
+            .select('gameId', 'sport', 'homeTeam', 'awayTeam', 'recommendedSide', 'projectedSpread', 'betSignal', 'zScore')
+            .get()
+        : Promise.reject(new Error('Firestore daily read budget reached')),
   ]);
 
   const espnGames = espnRes.status === 'fulfilled' ? espnRes.value : [];
   const logoMap = logosRes.status === 'fulfilled' ? logosRes.value : new Map<string, string>();
-  const firestoreDegraded =
-    dailyGamesRes.status === 'rejected' ||
-    rankingsRes.status === 'rejected' ||
-    predsRes.status === 'rejected';
 
-  const rankingsMap = new Map<string, { rank: number; conference: string }>();
-  if (rankingsRes.status === 'fulfilled') {
+  // Check if any active NBA/NFL/EPL game is still missing a locked sportsbook line
+  const hasLockedLineForGame = (g: Game): boolean => {
+    const homeName = normalizeTeamName(g.homeTeam.name);
+    const awayName = normalizeTeamName(g.awayTeam.name);
+    const dateKey = getEtDateKeyFromIso(g.startTime);
+    const key = `${g.sport}-${homeName}-${awayName}-${dateKey}`;
+    if (lockedLines.has(key)) return true;
+    const gMs = new Date(g.startTime).getTime();
+    for (const entry of lockedLines.values()) {
+      if (
+        entry.sport === g.sport &&
+        normalizeTeamName(entry.homeTeam) === homeName &&
+        normalizeTeamName(entry.awayTeam) === awayName &&
+        Math.abs(new Date(entry.commenceTime).getTime() - gMs) < 24 * 60 * 60 * 1000
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hasMissingLine =
+    lockedLines.size === 0 ||
+    espnGames.some(g => LOCKED_LINE_SPORTS.has(g.sport) && !g.completed && !hasLockedLineForGame(g));
+  const shouldFetchDailyGames =
+    allowReads &&
+    hasMissingLine &&
+    (lockedLines.size === 0 || now - getLastDailyGamesCheck() >= MISSING_LINES_RETRY_MS);
+
+  let dailyGamesRes: PromiseSettledResult<FirebaseFirestore.QuerySnapshot | null> = {
+    status: 'fulfilled',
+    value: null,
+  };
+  if (shouldFetchDailyGames) {
+    setLastDailyGamesCheck(now);
+    const [dgRes] = await Promise.allSettled([
+      db
+        .collection('daily_games')
+        .where('commenceTime', '>=', minIso)
+        .where('commenceTime', '<=', maxIso)
+        .orderBy('commenceTime')
+        .select('sportKey', 'commenceTime', 'homeTeam', 'awayTeam', 'bookmakerOdds')
+        .get(),
+    ]);
+    dailyGamesRes = dgRes;
+  }
+
+  const firestoreDegraded =
+    (shouldFetchDailyGames && dailyGamesRes.status === 'rejected') ||
+    (!hasFreshRankings && rankingsRes.status === 'rejected') ||
+    (!hasFreshPredictions && predsRes.status === 'rejected');
+
+  let rankingsMap = cachedRankings?.map ?? new Map<string, { rank: number; conference: string }>();
+  if (!hasFreshRankings && rankingsRes.status === 'fulfilled' && rankingsRes.value) {
+    recordFirestoreUsage({ reads: Math.max(1, rankingsRes.value.size), source: 'dashboard-cache:rankings' });
+    rankingsMap = new Map<string, { rank: number; conference: string }>();
     rankingsRes.value.forEach(doc => {
       const r = doc.data() as any;
       if (r.teamName) {
@@ -350,11 +494,14 @@ async function computeDashboardPayload(): Promise<DashboardPayload> {
         });
       }
     });
+    cachedRankings = { expiresAt: now + STATIC_META_TTL_MS, map: rankingsMap };
   }
 
-  const predictionsMap = new Map<string, any>();
-  let predictionsCount = 0;
-  if (predsRes.status === 'fulfilled') {
+  let predictionsMap = cachedPredictions?.map ?? new Map<string, any>();
+  let predictionsCount = cachedPredictions?.count ?? 0;
+  if (!hasFreshPredictions && predsRes.status === 'fulfilled' && predsRes.value) {
+    recordFirestoreUsage({ reads: Math.max(1, predsRes.value.size), source: 'dashboard-cache:model_predictions' });
+    predictionsMap = new Map<string, any>();
     predictionsCount = predsRes.value.size;
     predsRes.value.forEach(doc => {
       const p = doc.data() as any;
@@ -366,14 +513,45 @@ async function computeDashboardPayload(): Promise<DashboardPayload> {
         predictionsMap.set(`${p.sport}-${hName}-${aName}`, p);
       }
     });
+    cachedPredictions = { expiresAt: now + STATIC_META_TTL_MS, count: predictionsCount, map: predictionsMap };
   }
 
-  const dailyGames: DailyGame[] = [];
-  if (dailyGamesRes.status === 'fulfilled') {
+  // Lock any newly discovered game lines from Firestore daily_games (never overwrite an already-locked line)
+  if (dailyGamesRes.status === 'fulfilled' && dailyGamesRes.value) {
+    recordFirestoreUsage({ reads: Math.max(1, dailyGamesRes.value.size), source: 'dashboard-cache:daily_games' });
     dailyGamesRes.value.forEach(doc => {
-      dailyGames.push({ id: doc.id, ...(doc.data() as Omit<DailyGame, 'id'>) });
+      const dg = { id: doc.id, ...(doc.data() as Omit<DailyGame, 'id'>) };
+      const sportName = sportNameMapping[dg.sportKey];
+      if (!sportName) return;
+
+      const homeName = normalizeTeamName(dg.homeTeam);
+      const awayName = normalizeTeamName(dg.awayTeam);
+      const dateKey = getEtDateKeyFromIso(dg.commenceTime);
+      const matchupKey = `${sportName}-${homeName}-${awayName}-${dateKey}`;
+      if (lockedLines.has(matchupKey)) return;
+
+      const allOdds = parseDailyGameOdds(dg);
+      const bestOdds =
+        allOdds.find(o => o.odds.spread?.points !== 0 && o.odds.total?.points !== 0) ||
+        allOdds.find(o => o.odds.total?.points !== 0) ||
+        allOdds.find(o => o.odds.spread?.points !== 0) ||
+        allOdds[0];
+
+      lockedLines.set(matchupKey, {
+        id: dg.id,
+        sport: sportName,
+        homeTeam: dg.homeTeam,
+        awayTeam: dg.awayTeam,
+        commenceTime: dg.commenceTime,
+        matchupKey,
+        odds: bestOdds?.odds,
+        allOdds: allOdds.length > 0 ? allOdds : undefined,
+        lockedAt: now,
+      });
     });
   }
+
+  const dailyGamesCount = lockedLines.size;
 
   const toLightPred = (pred: any) =>
     pred
@@ -419,34 +597,28 @@ async function computeDashboardPayload(): Promise<DashboardPayload> {
     });
   }
 
-  for (const dg of dailyGames) {
-    const sportName = sportNameMapping[dg.sportKey];
-    if (!sportName) continue;
+  for (const locked of lockedLines.values()) {
+    const startMs = new Date(locked.commenceTime).getTime();
+    if (Number.isFinite(startMs) && (locked.commenceTime < minIso || locked.commenceTime > maxIso)) {
+      continue;
+    }
 
-    const allOdds = parseDailyGameOdds(dg);
-    const bestOdds =
-      allOdds.find(o => o.odds.spread?.points !== 0 && o.odds.total?.points !== 0) ||
-      allOdds.find(o => o.odds.total?.points !== 0) ||
-      allOdds.find(o => o.odds.spread?.points !== 0) ||
-      allOdds[0];
-
-    const homeName = normalizeTeamName(dg.homeTeam);
-    const awayName = normalizeTeamName(dg.awayTeam);
-    const dateKey = getEtDateKeyFromIso(dg.commenceTime);
-    const key = `${sportName}-${homeName}-${awayName}-${dateKey}`;
+    const sportName = locked.sport;
+    const homeName = normalizeTeamName(locked.homeTeam);
+    const awayName = normalizeTeamName(locked.awayTeam);
+    const key = locked.matchupKey;
 
     let existing = finalGames.get(key);
     let targetKey = key;
 
     if (!existing) {
-      const dgMs = new Date(dg.commenceTime).getTime();
       for (const [k, g] of finalGames.entries()) {
         if (
           g.sport === sportName &&
           normalizeTeamName(g.homeTeam.name) === homeName &&
           normalizeTeamName(g.awayTeam.name) === awayName
         ) {
-          if (Math.abs(new Date(g.startTime).getTime() - dgMs) < 24 * 60 * 60 * 1000) {
+          if (Math.abs(new Date(g.startTime).getTime() - startMs) < 24 * 60 * 60 * 1000) {
             existing = g;
             targetKey = k;
             break;
@@ -456,45 +628,45 @@ async function computeDashboardPayload(): Promise<DashboardPayload> {
     }
 
     const pred =
-      predictionsMap.get(dg.id) ||
+      predictionsMap.get(locked.id) ||
       predictionsMap.get(`${sportName}-${homeName}-${awayName}`);
 
     if (existing) {
       finalGames.set(targetKey, {
         ...existing,
-        odds: bestOdds?.odds,
-        allOdds: allOdds.length > 0 ? allOdds : undefined,
-        oddsApiId: dg.id,
+        odds: locked.odds || existing.odds,
+        allOdds: locked.allOdds && locked.allOdds.length > 0 ? locked.allOdds : existing.allOdds,
+        oddsApiId: locked.id,
         modelPrediction: existing.modelPrediction || toLightPred(pred),
       });
     } else {
       if (sportName === 'NCAAM') continue; // ESPN authoritative for NCAAM
 
-      const homeRank = rankingsMap.get(dg.homeTeam);
-      const awayRank = rankingsMap.get(dg.awayTeam);
+      const homeRank = rankingsMap.get(locked.homeTeam);
+      const awayRank = rankingsMap.get(locked.awayTeam);
       finalGames.set(key, {
-        id: dg.id,
-        oddsApiId: dg.id,
+        id: locked.id,
+        oddsApiId: locked.id,
         sport: sportName,
-        startTime: dg.commenceTime,
+        startTime: locked.commenceTime,
         homeTeam: {
-          id: dg.homeTeam,
-          name: dg.homeTeam,
-          logo: logoMap.get(dg.homeTeam) || '',
+          id: locked.homeTeam,
+          name: locked.homeTeam,
+          logo: logoMap.get(locked.homeTeam) || '',
           players: [],
           rank: homeRank?.rank,
-          conference: homeRank?.conference || getConference(dg.homeTeam),
+          conference: homeRank?.conference || getConference(locked.homeTeam),
         },
         awayTeam: {
-          id: dg.awayTeam,
-          name: dg.awayTeam,
-          logo: logoMap.get(dg.awayTeam) || '',
+          id: locked.awayTeam,
+          name: locked.awayTeam,
+          logo: logoMap.get(locked.awayTeam) || '',
           players: [],
           rank: awayRank?.rank,
-          conference: awayRank?.conference || getConference(dg.awayTeam),
+          conference: awayRank?.conference || getConference(locked.awayTeam),
         },
-        odds: bestOdds?.odds,
-        allOdds: allOdds.length > 0 ? allOdds : undefined,
+        odds: locked.odds,
+        allOdds: locked.allOdds,
         modelPrediction: toLightPred(pred),
       });
     }
@@ -514,7 +686,7 @@ async function computeDashboardPayload(): Promise<DashboardPayload> {
     stats: {
       totalGames: games.length,
       espnGames: espnGames.length,
-      firestoreGames: dailyGames.length,
+      firestoreGames: dailyGamesCount,
       rankingsCount: rankingsMap.size,
       predictionsCount,
       firestoreDegraded,
@@ -564,8 +736,22 @@ export async function getCachedDashboardData(): Promise<DashboardPayload> {
   return inFlightPromise;
 }
 
-export function invalidateDashboardCache(): void {
+export async function publishDashboardSnapshot() {
+  const payload = await computeDashboardPayload({ forceRebuildFromCollections: true });
+  const result = await writeSnapshot('dashboard', payload, payload.games.length);
+  memoryCache = { expiresAt: Date.now() + MEMORY_TTL_MS, payload };
+  return result;
+}
+
+export function invalidateDashboardCache(clearLockedLines = false): void {
   memoryCache = null;
+  cachedRankings = null;
+  cachedPredictions = null;
+  clearSnapshotMemoryCache('dashboard');
+  if (clearLockedLines) {
+    getLockedLinesMap().clear();
+    setLastDailyGamesCheck(0);
+  }
   try {
     revalidateTag(DASHBOARD_CACHE_TAG);
   } catch {

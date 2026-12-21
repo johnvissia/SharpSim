@@ -1,3 +1,3 @@
 """
-SharpSim NFL Predictive Simulation Model Package
+StatLoq NFL Predictive Simulation Model Package
 """

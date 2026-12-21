@@ -1,4 +1,4 @@
-# ⚡ SharpSim
+# ⚡ StatLoq
 
 A stats-focused MLB simulation platform built to track and find betting value on moneylines and spreads using real market lines and fake coins.
 

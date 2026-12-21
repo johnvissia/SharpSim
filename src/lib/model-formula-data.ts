@@ -51,7 +51,7 @@ export const MODEL_FORMULAS: Record<string, SportModelFormula> = {
                 category: 'Efficiency Metrics',
                 human: {
                     summary: 'Measures how much each play advances the team toward scoring, adjusted for the strength of the opposing defense.',
-                    howItWorks: 'Expected Points Added (EPA) measures if a play helped or hurt the drive relative to historical down, distance, and field position baselines. SharpSim splits offensive production into passing and rushing, compares each against the opponent\'s defensive pass and run EPA allowed, and blends them based on how often the team passes in neutral game states.',
+                    howItWorks: 'Expected Points Added (EPA) measures if a play helped or hurt the drive relative to historical down, distance, and field position baselines. StatLoq splits offensive production into passing and rushing, compares each against the opponent\'s defensive pass and run EPA allowed, and blends them based on how often the team passes in neutral game states.',
                     example: 'If the Chiefs average +0.22 Pass EPA/play facing a Raiders secondary allowing +0.10 Pass EPA (league avg is +0.05), KC gets an offensive projection of +0.27 Pass EPA/play. Blended with their rush EPA at a 62% pass rate, KC\'s overall offensive projection is +0.19 EPA/play.',
                     bettorTakeaway: 'Pass-heavy offenses matched against bottom-tier secondaries produce the largest positive scoring adjustments in the entire NFL model.'
                 },
@@ -84,7 +84,7 @@ const homeBlendedEPA =
                     summary: 'Translates efficiency into projected final scores and calculates the true point spread.',
                     howItWorks: 'An average NFL game features roughly 63.5 offensive snaps per team from a scoring baseline of ~21.8 points. Every 0.10 net EPA shift per play translates into ~6.35 points on the scoreboard. By combining expected offensive points with dynamic home field advantage, the model determines the projected margin.',
                     example: 'Team A has +0.14 blended EPA and Team B has -0.06 blended EPA (+0.20 net differential). Over 63.5 plays, Team A gains +12.7 points. Adding 1.65 HFA results in a projected score of 28.5 to 14.1 (Projected Spread: -14.5).',
-                    bettorTakeaway: 'SharpSim uses the standard betting convention where a negative spread indicates the favorite (e.g., -6.5 means the home team is favored by 6.5).'
+                    bettorTakeaway: 'StatLoq uses the standard betting convention where a negative spread indicates the favorite (e.g., -6.5 means the home team is favored by 6.5).'
                 },
                 code: {
                     formula: 'homeExpectedPts = 21.8 + (homeBlendedEPA × 63.5) + (hca × 0.55)',
@@ -146,7 +146,7 @@ const totalPersonnelDeduction = qbPenalty + olPenalty;`,
                 category: 'Environmental Factors',
                 human: {
                     summary: 'Accounts for Thursday night short rest, Mile High altitude, sustained wind, and cold weather.',
-                    howItWorks: 'Home field advantage is no longer a generic 3.0 points across the board. SharpSim uses a modern baseline of 1.65 points. Short rest on Thursday Night Football gives the home team an extra +0.75 points, and Denver\'s high altitude adds +1.20 points. High wind (15+ mph) suppresses deep passes and field goals, reducing the projected total.',
+                    howItWorks: 'Home field advantage is no longer a generic 3.0 points across the board. StatLoq uses a modern baseline of 1.65 points. Short rest on Thursday Night Football gives the home team an extra +0.75 points, and Denver\'s high altitude adds +1.20 points. High wind (15+ mph) suppresses deep passes and field goals, reducing the projected total.',
                     example: 'A Thursday night game in Denver grants the Broncos a massive 1.65 + 0.75 + 1.20 = +3.60 point home advantage. If sustained winds hit 20 mph, the game total is reduced by ~6.7 points.',
                     bettorTakeaway: 'High sustained wind (15+ mph) is the single strongest indicator for betting the Under on game totals.'
                 },
@@ -179,7 +179,7 @@ if (!isDome && tempFahrenheit < 25) {
                 category: 'Value & Sizing',
                 human: {
                     summary: 'Determines the statistical strength of the edge between the sportsbook line and the model projection.',
-                    howItWorks: 'NFL margins have a standard deviation of 13.8 points. SharpSim calculates the point difference (spread edge) and divides it by 13.8 to compute a standardized Z-score. Point edges of 3.0+ earn a STRONG VALUE signal, while edges of 5.5+ earn ELITE VALUE.',
+                    howItWorks: 'NFL margins have a standard deviation of 13.8 points. StatLoq calculates the point difference (spread edge) and divides it by 13.8 to compute a standardized Z-score. Point edges of 3.0+ earn a STRONG VALUE signal, while edges of 5.5+ earn ELITE VALUE.',
                     example: 'If the sportsbooks set the spread at -3.5 but the model calculates -7.0, the spread edge is +3.5 points on the favorite. This triggers a STRONG VALUE recommendation.',
                     bettorTakeaway: 'Key numbers in football (3, 7, 10) mean that crossing from 2.5 to 3.5 is far more valuable than moving from 11.5 to 12.5.'
                 },
@@ -227,7 +227,7 @@ if (Math.abs(spreadEdge) >= 5.5) {
                 category: 'Efficiency Metrics',
                 human: {
                     summary: 'Calculates team strength per 100 possessions and scales the margin to the expected speed of the game.',
-                    howItWorks: 'Every team has an offensive and defensive rating per 100 possessions. SharpSim averages the two teams\' typical tempos to project the game\'s total possessions. Faster matchups provide more opportunities, widening the projected point margin between mismatched teams.',
+                    howItWorks: 'Every team has an offensive and defensive rating per 100 possessions. StatLoq averages the two teams\' typical tempos to project the game\'s total possessions. Faster matchups provide more opportunities, widening the projected point margin between mismatched teams.',
                     example: 'Boston (+8.5 Net Rating) plays Indiana (-1.5 Net Rating) in a game projected at 102 possessions. The efficiency gap is +10.0 points per 100 possessions. Over 102 possessions, the expected margin is 10.2 points before home court.',
                     bettorTakeaway: 'Fast pace amplifies efficiency gaps between great teams and bad teams; slow games keep underdogs closer.'
                 },
@@ -255,7 +255,7 @@ const projectedSpread = awayNetPerGame - homeNetPerGame - dynamicHCA;`,
                 category: 'Personnel Adjustments',
                 human: {
                     summary: 'Calculates the exact point value of injured or resting players based on plus-minus impact and minutes.',
-                    howItWorks: 'Instead of assigning subjective point values, SharpSim evaluates Regularized Adjusted Plus-Minus (RAPM), On/Off court differential, and usage rate. If an MVP-level player (e.g., Jokic) sits, the team loses up to 8.0 points. Questionable players receive an expected-value probability discount (55% chance of being out).',
+                    howItWorks: 'Instead of assigning subjective point values, StatLoq evaluates Regularized Adjusted Plus-Minus (RAPM), On/Off court differential, and usage rate. If an MVP-level player (e.g., Jokic) sits, the team loses up to 8.0 points. Questionable players receive an expected-value probability discount (55% chance of being out).',
                     example: 'An All-Star player with a +5.5 point impact is listed Questionable. The model applies a 55% probability weight: -5.5 × 0.55 = -3.0 points deducted from the team rating.',
                     bettorTakeaway: 'Betting ahead of confirmed injury reports on Questionable status frequently locks in substantial market value.'
                 },
@@ -361,7 +361,7 @@ const isConfirmedBySteam = modelFavorsHome
                 category: 'Pitching Matchup',
                 human: {
                     summary: 'Adjusts expected runs scored based on the starting pitcher\'s skill compared to an average starter (4.20 ERA).',
-                    howItWorks: 'Starting pitchers account for roughly 60% of total run prevention. An elite starter with a 2.80 ERA suppresses ~0.84 runs per 9 innings compared to league average. SharpSim docks the opponent\'s run expectancy directly before factoring in bullpen relief and home field advantage.',
+                    howItWorks: 'Starting pitchers account for roughly 60% of total run prevention. An elite starter with a 2.80 ERA suppresses ~0.84 runs per 9 innings compared to league average. StatLoq docks the opponent\'s run expectancy directly before factoring in bullpen relief and home field advantage.',
                     example: 'Facing an ace starter (3.00 SP rating), the opponent\'s baseline expectation of 4.50 runs is adjusted by (4.20 - 3.00) × 0.60 = -0.72 runs, reducing their expected scoring to 3.78 runs.',
                     bettorTakeaway: 'Starting pitching is the largest single-variable driver in daily baseball betting odds.'
                 },
@@ -392,7 +392,7 @@ expectedRunsAway = Math.max(1.0, expectedRunsAway);`,
                 category: 'Win Probability',
                 human: {
                     summary: 'Converts expected runs into an exact win probability using a dynamic scoring exponent.',
-                    howItWorks: 'In baseball, a 3-2 game has much higher variance than an 8-4 game. Instead of a fixed exponent (like 2.0), SharpSim uses the Pythagenpat exponent: k = (HomeRuns + AwayRuns)^0.287. Low-scoring games bring probabilities closer to 50/50, while high-scoring games reward the stronger offense.',
+                    howItWorks: 'In baseball, a 3-2 game has much higher variance than an 8-4 game. Instead of a fixed exponent (like 2.0), StatLoq uses the Pythagenpat exponent: k = (HomeRuns + AwayRuns)^0.287. Low-scoring games bring probabilities closer to 50/50, while high-scoring games reward the stronger offense.',
                     example: 'Home team projected for 5.2 runs, Away team projected for 3.4 runs. Total = 8.6 runs. Exponent = 8.6^0.287 = 1.85. Home win probability = (5.2^1.85) / (5.2^1.85 + 3.4^1.85) = 67.2%.',
                     bettorTakeaway: 'In low-scoring projected pitcher duels, taking the underdog on the +1.5 runline provides exceptional value.'
                 },
@@ -422,7 +422,7 @@ const projectedSpread = -projectedRunDiff;`,
                 category: 'Value & Sizing',
                 human: {
                     summary: 'Compares the model\'s win probability against the sportsbook\'s odds to pinpoint positive expected value (+EV).',
-                    howItWorks: 'Sportsbook moneylines are converted into implied break-even probabilities. If SharpSim\'s model calculates a 62% win chance for a team whose market odds imply only 55%, the difference is a +7.0% mathematical edge.',
+                    howItWorks: 'Sportsbook moneylines are converted into implied break-even probabilities. If StatLoq\'s model calculates a 62% win chance for a team whose market odds imply only 55%, the difference is a +7.0% mathematical edge.',
                     example: 'Bookmaker offers -125 (55.6% implied win probability). Model projects true win probability at 61.5%. Edge = +5.9%, triggering an ELITE VALUE recommendation.',
                     bettorTakeaway: 'Over a 162-game season, consistently capturing 3% to 6% edges on baseball moneylines overcomes bookmaker juice and yields strong profits.'
                 },
@@ -466,7 +466,7 @@ else if (edgePct >= 2.5) betSignal = 'PLAYABLE';`,
                 category: 'Spread & Margin',
                 human: {
                     summary: 'Calculates point spreads based on efficiency per 100 possessions scaled by the predicted pace and college home court.',
-                    howItWorks: 'College basketball teams play at wildly different speeds (e.g., Virginia plays ~60 possessions while Alabama plays ~76). SharpSim blends both teams\' average pace, calculates the net efficiency differential, adds 3.0 points for college home court advantage, and scales the result to the predicted pace.',
+                    howItWorks: 'College basketball teams play at wildly different speeds (e.g., Virginia plays ~60 possessions while Alabama plays ~76). StatLoq blends both teams\' average pace, calculates the net efficiency differential, adds 3.0 points for college home court advantage, and scales the result to the predicted pace.',
                     example: 'Home team has a +10.0 net rating, Away has +2.0. The net gap is +8.0. Adding +3.0 home court gives +11.0. If predicted game pace is 70 possessions, projected spread is -((11.0 / 100) × 70) = -7.7 points.',
                     bettorTakeaway: 'Pace mismatches create significant betting opportunities on both spreads and totals before market consensus adjusts.'
                 },
@@ -533,7 +533,7 @@ function calculateCollegeInjAdjustment(injuries: any[]) {
                 category: 'Value & Sizing',
                 human: {
                     summary: 'Tests the point difference against college basketball\'s higher variance (12.0 point standard deviation).',
-                    howItWorks: 'College basketball games have wider outcome distributions and more frequent blowout margins. To filter out noise, SharpSim requires at least a 1.5 to 3.0 point discrepancy before issuing actionable bet signals.',
+                    howItWorks: 'College basketball games have wider outcome distributions and more frequent blowout margins. To filter out noise, StatLoq requires at least a 1.5 to 3.0 point discrepancy before issuing actionable bet signals.',
                     example: 'Market spread is -4.5, model spread is -8.5. Spread edge = 4.0 points. |Z| = 4.0 / 12.0 = 0.33, triggering a STRONG VALUE signal.',
                     bettorTakeaway: 'Avoid placing bets on thin college margins (<1.5 points); target games where the model spots significant market discrepancies.'
                 },
@@ -600,7 +600,7 @@ const lambdaAway = Math.max(0.2, Math.min(3.8,
                 category: 'League Normalization',
                 human: {
                     summary: 'Normalizes domestic league dominance across different European competitions.',
-                    howItWorks: 'A dominant club in Portugal or the Netherlands might score 3 goals a game domestically, but that does not equal 3 goals in the Premier League. SharpSim applies calibrated UEFA league strength coefficients to adjust ratings before calculating match expectancies.',
+                    howItWorks: 'A dominant club in Portugal or the Netherlands might score 3 goals a game domestically, but that does not equal 3 goals in the Premier League. StatLoq applies calibrated UEFA league strength coefficients to adjust ratings before calculating match expectancies.',
                     example: 'Premier League coefficient is 1.000, while Liga Portugal is 0.780. A Portuguese champion playing an English side has their attack regressed by the delta, preventing false edges on domestic juggernauts.',
                     bettorTakeaway: 'Never bet international club tournaments without cross-league normalization; domestic stats alone are misleading.'
                 },
@@ -702,7 +702,7 @@ const winAway = Math.round((pAway / total) * 100);`,
                 category: 'Efficiency Metrics',
                 human: {
                     summary: 'Evaluates Premier League clubs using expected goals generated from open play and set pieces, ignoring lucky deflections and penalty kicks.',
-                    howItWorks: 'A team might win 2-0 with only 0.40 xG while conceding 2.20 xGA. Over time, lucky teams regress. SharpSim uses a 10-match rolling average of non-penalty expected goals (npxG) and expected goals against (npxGA) compared to the Premier League average of 1.35 goals per match.',
+                    howItWorks: 'A team might win 2-0 with only 0.40 xG while conceding 2.20 xGA. Over time, lucky teams regress. StatLoq uses a 10-match rolling average of non-penalty expected goals (npxG) and expected goals against (npxGA) compared to the Premier League average of 1.35 goals per match.',
                     example: 'Arsenal generates 2.10 npxG per match while conceding 0.85 npxGA. Their attack power is +0.55 and defense resistance is -0.37, ranking them among the top 2 teams in the league.',
                     bettorTakeaway: 'Teams with lucky records driven by penalty kicks are prime fade targets when facing high-caliber xG squads.'
                 },
@@ -728,7 +728,7 @@ const defensePower = (rollingNPxGA - EPL_BENCHMARK_XG) / EPL_BENCHMARK_XG;`,
                 category: 'Recency Weighting',
                 human: {
                     summary: 'Uses exponential decay to prioritize recent form while maintaining a reliable full-season baseline.',
-                    howItWorks: 'Recent matches are far more predictive than games played 4 months ago under different tactical setups or before the transfer window. SharpSim applies an exponential half-life decay formula (~30-day half-life), ensuring recent fixtures carry 2x to 3x the weight of early-season games.',
+                    howItWorks: 'Recent matches are far more predictive than games played 4 months ago under different tactical setups or before the transfer window. StatLoq applies an exponential half-life decay formula (~30-day half-life), ensuring recent fixtures carry 2x to 3x the weight of early-season games.',
                     example: 'A match played 10 days ago carries a 93% weighting, whereas a match played 70 days ago carries only 63% weighting.',
                     bettorTakeaway: 'Time-decay captures managerial changes and new tactical systems much faster than standard season-long tables.'
                 },
@@ -798,7 +798,7 @@ else if (Math.abs(zScore) >= 0.40) betSignal = 'PLAYABLE';`,
                 category: 'Efficiency Metrics',
                 human: {
                     summary: 'Splits scoring into 5-on-5 even strength (75% of game time) and special teams power plays (25% of game time) based on shot quality.',
-                    howItWorks: 'A shot from the slot (high danger) has a ~15% chance of resulting in a goal, while a blue-line shot has under 2%. SharpSim evaluates each team\'s expected goals generated per 60 minutes (xGF/60) at 5v5 and on the power play, weighting them against the opponent\'s defensive suppression rates.',
+                    howItWorks: 'A shot from the slot (high danger) has a ~15% chance of resulting in a goal, while a blue-line shot has under 2%. StatLoq evaluates each team\'s expected goals generated per 60 minutes (xGF/60) at 5v5 and on the power play, weighting them against the opponent\'s defensive suppression rates.',
                     example: 'A team generating 2.80 5v5 xGF/60 with a lethal power play (8.5 PP xGF/60) facing a heavily penalized opponent is projected for a total offensive expectation of 3.45 goals.',
                     bettorTakeaway: 'Teams that rely on unsustainable shooting percentages will regress; teams driving high-danger shot volume at 5v5 are reliable long-term investments.'
                 },
@@ -852,7 +852,7 @@ const finalOpponentExpectedGoals = baseOpponentExpectedGoals - goalieAdjustment;
                 category: 'Outcome Modeling',
                 human: {
                     summary: 'Accounts for the 23.5% probability that regular season games end tied in regulation and proceed to 3-on-3 overtime or shootouts.',
-                    howItWorks: 'In the NHL, ties after 60 minutes go to sudden-death 3-on-3 overtime and shootouts, which are near coin-flips. SharpSim calculates regulation 3-way probabilities (Home, Draw, Away) and distributes overtime equity based on 3-on-3 possession stats.',
+                    howItWorks: 'In the NHL, ties after 60 minutes go to sudden-death 3-on-3 overtime and shootouts, which are near coin-flips. StatLoq calculates regulation 3-way probabilities (Home, Draw, Away) and distributes overtime equity based on 3-on-3 possession stats.',
                     example: 'A heavy favorite with a 65% total win chance has only ~51% chance to win in regulation. Betting the "60-Minute Line" (regulation win only) pays substantially higher odds (e.g., -115 instead of -180).',
                     bettorTakeaway: 'Betting heavy favorites on the "60-Minute Regulation Moneyline" avoids overtime variance and delivers much better pricing.'
                 },

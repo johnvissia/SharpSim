@@ -3,8 +3,8 @@ import Link from 'next/link';
 import { ArrowLeft, Lock } from 'lucide-react';
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy | SharpSim',
-  description: 'Privacy Policy and data protection terms for SharpSim.',
+  title: 'Privacy Policy | StatLoq',
+  description: 'Privacy Policy and data protection terms for StatLoq.',
 };
 
 export default function PrivacyPage() {
@@ -31,7 +31,7 @@ export default function PrivacyPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">1. Information We Collect</h2>
           <p>
-            When you register and interact with SharpSim, we collect the following categories of information:
+            When you register and interact with StatLoq, we collect the following categories of information:
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-slate-400">
             <li><strong>Account Identity:</strong> Email address, display name, and authentication tokens provided through Firebase Authentication (including Google OAuth sign-in).</li>
@@ -78,7 +78,7 @@ export default function PrivacyPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">5. Contact Information</h2>
           <p>
-            If you have questions regarding this Privacy Policy or your data, you can reach out via your SharpSim account dashboard or settings.
+            If you have questions regarding this Privacy Policy or your data, you can reach out via your StatLoq account dashboard or settings.
           </p>
         </section>
       </div>

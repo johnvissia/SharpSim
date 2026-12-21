@@ -1,7 +1,7 @@
 """
 data_loader.py
 --------------
-NFL Data Loader for SharpSim NFL Predictive Simulation Model.
+NFL Data Loader for StatLoq NFL Predictive Simulation Model.
 Handles:
 - Loading team baselines, opponent-adjusted rolling EPA per play splits,
   Success Rates, and QB/OL depth chart rankings.
@@ -595,7 +595,7 @@ def fetch_stadium_weather(stadium: StadiumInfo) -> Tuple[float, float]:
             f"latitude={stadium.latitude:.4f}&longitude={stadium.longitude:.4f}&"
             f"current=temperature_2m,wind_speed_10m&wind_speed_unit=mph&temperature_unit=fahrenheit"
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "SharpSim/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "StatLoq/1.0"})
         with urllib.request.urlopen(req, timeout=5) as res:
             data = json.loads(res.read().decode("utf-8"))
         curr = data.get("current", {})

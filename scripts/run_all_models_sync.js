@@ -97,7 +97,7 @@ const SPORTS = [
 
 async function run() {
   console.log('=====================================================');
-  console.log('🔥 SHARPSIM MASTER MODEL ENGINE & RUNNER');
+  console.log('🔥 STATLOQ MASTER MODEL ENGINE & RUNNER');
   console.log('=====================================================\n');
 
   const token = await getAuthToken();

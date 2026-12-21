@@ -1,6 +1,6 @@
 /**
  * NFL Team Data, Stadium Context, and Statistical Baseline Mappings
- * Used by SharpSim NFL Predictive Simulation Model
+ * Used by StatLoq NFL Predictive Simulation Model
  */
 
 export interface NFLTeamInfo {

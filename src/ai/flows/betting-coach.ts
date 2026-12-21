@@ -135,7 +135,7 @@ export async function analyzeBettingPerformance(input: { bettingHistory: string 
   const improvementTips = [
     `Focus more on ${topSport.label} where you have a proven edge.`,
     `Reduce your unit size on ${worstType.label} until your win rate stabilizes.`,
-    alignmentScore < 50 ? "Try cross-referencing your picks with the Vantage Model before locking them in." : "Your model alignment is strong; focus on finding better closing line value.",
+    alignmentScore < 50 ? "Try cross-referencing your picks with the StatLoq Model before locking them in." : "Your model alignment is strong; focus on finding better closing line value.",
     lossChasing ? "Warning: Loss chasing behavior detected. Stick to flat betting after a loss." : "Excellent bankroll discipline; your unit sizing is consistent."
   ];
 

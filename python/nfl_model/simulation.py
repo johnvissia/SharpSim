@@ -54,7 +54,7 @@ class SimulationSummary:
     mean_home_score: float
     mean_away_score: float
     mean_margin: float            # Home - Away (e.g. +3.6)
-    projected_spread: float       # SharpSim convention: -mean_margin (e.g. -3.6)
+    projected_spread: float       # StatLoq convention: -mean_margin (e.g. -3.6)
     mean_total: float
     p_home_win: float
     p_away_win: float
@@ -184,7 +184,7 @@ class NFLMonteCarloEngine:
         mean_margin = float(np.mean(margins))
         mean_total = float(np.mean(totals))
 
-        # SharpSim convention: Negative projected spread means Home is favorite
+        # StatLoq convention: Negative projected spread means Home is favorite
         projected_spread = -mean_margin
 
         # Win Probabilities

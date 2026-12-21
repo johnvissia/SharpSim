@@ -28,16 +28,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useCollection, useMemoFirebase, useFirestore } from '@/firebase';
-import { collection, query, where, orderBy } from 'firebase/firestore';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
 import { useToast } from '@/hooks/use-toast';
 import { fetchAllTeamLogos } from '@/lib/espn';
-import type { DailyGame } from '@/lib/types';
 import {
   type ActivePropSport,
-  SPORT_KEY_TO_ACTIVE_SPORT,
   isOneSidedMarket,
   americanToImpliedProb,
   normalizePlayerName,
@@ -543,10 +539,10 @@ function PlayerTrendPanel({
       <div className="pt-1">
         <div className="relative h-28 flex items-end justify-around gap-1.5 sm:gap-2.5 border-b border-slate-800/80">
           <div
-            className="absolute left-0 right-0 border-t border-dashed border-slate-400/50 pointer-events-none z-10 flex items-center justify-end"
+            className="absolute left-0 right-0 h-0 border-t border-dashed border-slate-400/50 pointer-events-none z-10"
             style={{ bottom: `${lineBottomPct}%` }}
           >
-            <span className="text-[10px] font-mono text-slate-300 bg-[#0b0e17] pl-1.5 -translate-y-1/2 tabular-nums">
+            <span className="absolute right-0 top-0 text-[10px] font-mono text-slate-300 bg-[#0b0e17] pl-1.5 -translate-y-1/2 tabular-nums leading-none">
               {line}
             </span>
           </div>
@@ -602,7 +598,6 @@ function PlayerTrendPanel({
 }
 
 export default function PlayerPropsPage() {
-  const firestore = useFirestore();
   const { toast } = useToast();
   const { addPick, picks } = useBetSlip();
   const { formatOdds } = useOddsFormat();
@@ -660,54 +655,98 @@ export default function PlayerPropsPage() {
       .catch(() => {});
   }, []);
 
-  // Strictly limit to games within the next 2 days (48 hours)
-  const { minIso, maxIso } = useMemo(() => {
-    const now = Date.now();
-    return {
-      minIso: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-      maxIso: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+  // Load upcoming games from the cached /api/dashboard snapshot feed (NO live Firestore onSnapshot listener)
+  const [gameTiles, setGameTiles] = useState<GameTile[]>([]);
+  const [gamesLoading, setGamesLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    const ACTIVE_SPORT_TO_KEY: Record<ActivePropSport, string> = {
+      NBA: 'basketball_nba',
+      NFL: 'americanfootball_nfl',
+      EPL: 'soccer_epl',
     };
-  }, []);
+    const STORAGE_KEY = 'statloq_player_props_games_v1';
+    const TTL_MS = 15 * 60 * 1000;
 
-  const upcomingGamesQuery = useMemoFirebase(() => {
-    if (!firestore) return null;
-    return query(
-      collection(firestore, 'daily_games'),
-      where('commenceTime', '>=', minIso),
-      where('commenceTime', '<=', maxIso),
-      orderBy('commenceTime')
-    );
-  }, [firestore, minIso, maxIso]);
+    let cancelled = false;
 
-  const { data: rawDailyGames, isLoading: gamesLoading } = useCollection<DailyGame>(upcomingGamesQuery);
-
-  const gameTiles = useMemo<GameTile[]>(() => {
-    if (!rawDailyGames) return [];
-    const seen = new Set<string>();
-    const out: GameTile[] = [];
-
-    for (const dg of rawDailyGames) {
-      const sport = SPORT_KEY_TO_ACTIVE_SPORT[dg.sportKey];
-      if (!sport) continue;
-      if (!dg.homeTeam || !dg.awayTeam || !dg.commenceTime) continue;
-
-      const dayKey = dg.commenceTime.slice(0, 10);
-      const dedupeKey = `${sport}_${normalizePlayerName(dg.awayTeam)}_${normalizePlayerName(dg.homeTeam)}_${dayKey}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-
-      out.push({
-        id: dg.id,
-        sport,
-        sportKey: dg.sportKey,
-        homeTeam: dg.homeTeam,
-        awayTeam: dg.awayTeam,
-        commenceTime: dg.commenceTime,
-      });
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { loadedAt?: number; tiles?: GameTile[] };
+        if (
+          Array.isArray(parsed?.tiles) &&
+          typeof parsed?.loadedAt === 'number' &&
+          Date.now() - parsed.loadedAt < TTL_MS
+        ) {
+          setGameTiles(parsed.tiles);
+          setGamesLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage errors
     }
 
-    return out;
-  }, [rawDailyGames]);
+    setGamesLoading(true);
+    fetch('/api/dashboard')
+      .then(async res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then(data => {
+        if (cancelled) return;
+        const nowMs = Date.now();
+        const minMs = nowMs - 2 * 60 * 60 * 1000;
+        const maxMs = nowMs + 48 * 60 * 60 * 1000;
+        const seen = new Set<string>();
+        const out: GameTile[] = [];
+        const rawGames = Array.isArray(data?.games) ? data.games : [];
+
+        for (const g of rawGames) {
+          const sport = String(g?.sport || '').toUpperCase() as ActivePropSport;
+          if (!(sport in ACTIVE_SPORT_TO_KEY)) continue;
+          const homeTeam = g?.homeTeam?.name || '';
+          const awayTeam = g?.awayTeam?.name || '';
+          const commenceTime = g?.startTime || '';
+          if (!homeTeam || !awayTeam || !commenceTime) continue;
+
+          const startMs = new Date(commenceTime).getTime();
+          if (!Number.isFinite(startMs) || startMs < minMs || startMs > maxMs) continue;
+
+          const dayKey = commenceTime.slice(0, 10);
+          const dedupeKey = `${sport}_${normalizePlayerName(awayTeam)}_${normalizePlayerName(homeTeam)}_${dayKey}`;
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
+
+          out.push({
+            id: g.oddsApiId || g.id,
+            sport,
+            sportKey: ACTIVE_SPORT_TO_KEY[sport],
+            homeTeam,
+            awayTeam,
+            commenceTime,
+          });
+        }
+
+        setGameTiles(out);
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ loadedAt: nowMs, tiles: out }));
+        } catch {
+          // Ignore storage quota errors
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setGameTiles([]);
+      })
+      .finally(() => {
+        if (!cancelled) setGamesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const filteredTiles = useMemo(() => {
     const q = teamSearch.trim().toLowerCase();

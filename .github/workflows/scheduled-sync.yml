@@ -2,8 +2,8 @@ name: Master Daily Sync & Grading
 
 on:
   schedule:
-    # 07:00 UTC = 2:00 AM EST (Runs once per day, early enough for full NBA/NCAAM/NHL/NFL/EPL/UCL slates even with Actions queue delay)
-    - cron: '0 7 * * *'
+    # 21:00 UTC = 4:00 PM EST (pre-evening tip-off line refresh + snapshot publish)
+    - cron: '0 21 * * *'
   # Allows triggering manually anytime from the GitHub Actions tab
   workflow_dispatch:
 
@@ -19,10 +19,13 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run Master Daily Sync
+      - name: Run Master Daily Sync & Publish Snapshots
         env:
           NEXT_PUBLIC_FIREBASE_API_KEY: ${{ secrets.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUpRKM1-KZB0dg36_0WBSQE' }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498' }}
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          PROD_URL: ${{ secrets.PROD_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           node scripts/daily_master_sync.js

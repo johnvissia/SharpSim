@@ -103,7 +103,7 @@ const TAB_INSTRUCTIONS: TabInstruction[] = [
     icon: Database,
     title: 'Data Feeds: Model Sync & Ratings Engine',
     badge: 'Quick Guide',
-    description: 'The real-time operational engine of SharpSim. Sync fresh consensus sportsbook odds, recalculate team power ratings, and update active injury reports.',
+    description: 'The real-time operational engine of StatLoq. Sync fresh consensus sportsbook odds, recalculate team power ratings, and update active injury reports.',
     tips: [
       'Run a data sync before game times to ensure all projections use latest lineups.',
       'Check calculation logs to review SRS and opponent-adjusted power ratings.'
@@ -193,7 +193,7 @@ export function TabInstructionBanner() {
 
     // Storage key: scoped by user if logged in, or guest
     const userScope = user?.uid || 'guest';
-    const storageKey = `sharpsim_instruction_seen_${userScope}_${match.key}`;
+    const storageKey = `statloq_instruction_seen_${userScope}_${match.key}`;
 
     const alreadySeen = localStorage.getItem(storageKey) === 'true';
     if (!alreadySeen) {
@@ -208,7 +208,7 @@ export function TabInstructionBanner() {
   const handleDismiss = () => {
     if (!currentInstruction) return;
     const userScope = user?.uid || 'guest';
-    const storageKey = `sharpsim_instruction_seen_${userScope}_${currentInstruction.key}`;
+    const storageKey = `statloq_instruction_seen_${userScope}_${currentInstruction.key}`;
     try {
       localStorage.setItem(storageKey, 'true');
     } catch (e) {

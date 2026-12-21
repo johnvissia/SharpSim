@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { verifyApiAuth } from '@/lib/api-auth';
 import { batchSetRestDocs } from '@/lib/firestore-rest';
+import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
+import { invalidatePlayerPropsCache } from '@/lib/player-props-cache';
+import { publishPlayerPropsSnapshot } from '@/lib/snapshots';
+import {
+    getOddsProviderChain,
+    buildProviderUrl,
+    getRemainingFromHeaders,
+    parseProviderPropOutcome,
+} from '@/lib/odds-provider';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -19,6 +28,11 @@ const SPORT_CONFIG: Record<string, { sportKey: string; markets: string }> = {
         sportKey: 'soccer_epl',
         markets: 'player_goal_scorer_anytime,player_shots_on_target,player_shots,player_assists',
     },
+};
+
+// Map PropLine-specific market keys to our canonical StatLoq market keys
+const MARKET_KEY_ALIASES: Record<string, string> = {
+    anytime_goal_scorer: 'player_goal_scorer_anytime',
 };
 
 const ONE_SIDED_MARKETS = new Set(['player_anytime_td', 'player_goal_scorer_anytime']);
@@ -73,8 +87,9 @@ export async function POST(request: NextRequest) {
             return authResult.errorResponse!;
         }
 
-        const API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY;
-        if (!API_KEY) throw new Error('Odds API Key missing');
+        const providerChain = getOddsProviderChain();
+        if (providerChain.length === 0) throw new Error('Odds API Key missing (PROPLINE_API_KEY or ODDS_API_KEY)');
+        const primaryProvider = providerChain[0];
 
         // Parse sport parameter (default to NBA)
         let sport = 'NBA';
@@ -101,31 +116,37 @@ export async function POST(request: NextRequest) {
 
         console.log(`[PLAYER PROPS API] Starting sync for sport: ${sport}...`);
 
-        // 1. Clean up stale props (e.g., commenceTime older than 6 hours ago)
+        // 1. Clean up stale props (capped to 250 per run so a single sync never exhausts daily read/delete quotas)
+        const MAX_CLEANUP_PER_RUN = 250;
         try {
-            if (db) {
+            if (db && canSpendFirestore({ reads: MAX_CLEANUP_PER_RUN, deletes: MAX_CLEANUP_PER_RUN })) {
                 const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
                 const stalePropsSnapshot = await db.collection('player_props')
                     .where('commenceTime', '<', sixHoursAgo)
+                    .limit(MAX_CLEANUP_PER_RUN)
                     .get();
+                recordFirestoreUsage({ reads: Math.max(1, stalePropsSnapshot.size), source: 'sync-player-props:cleanup-read' });
 
                 if (!stalePropsSnapshot.empty) {
-                    console.log(`[PLAYER PROPS API] Cleaning up ${stalePropsSnapshot.size} stale player props...`);
+                    console.log(`[PLAYER PROPS API] Cleaning up ${stalePropsSnapshot.size} stale player props (cap ${MAX_CLEANUP_PER_RUN}/run)...`);
                     let deleteBatch = db.batch();
                     let deleteCount = 0;
                     for (const doc of stalePropsSnapshot.docs) {
                         deleteBatch.delete(doc.ref);
                         deleteCount++;
-                        if (deleteCount % 500 === 0) {
+                        if (deleteCount % 450 === 0) {
                             await deleteBatch.commit();
                             deleteBatch = db.batch();
                         }
                     }
-                    if (deleteCount % 500 !== 0) {
+                    if (deleteCount % 450 !== 0) {
                         await deleteBatch.commit();
                     }
+                    recordFirestoreUsage({ deletes: deleteCount, source: 'sync-player-props:cleanup-delete' });
                     console.log(`[PLAYER PROPS API] Successfully cleaned up ${deleteCount} stale props.`);
                 }
+            } else if (db) {
+                console.warn('[PLAYER PROPS API] Skipped stale cleanup to preserve daily Firestore quota.');
             }
         } catch (cleanupErr) {
             console.warn("[PLAYER PROPS API] Skipped stale props cleanup:", cleanupErr);
@@ -134,9 +155,21 @@ export async function POST(request: NextRequest) {
         // 2. Fetch active events for the sport
         const { sportKey, markets } = SPORT_CONFIG[sport];
 
-        const eventsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events?apiKey=${API_KEY}`);
-        if (!eventsRes.ok) throw new Error(`Odds API Events error: ${eventsRes.status}`);
-        const events = await eventsRes.json();
+        let events: any[] | null = null;
+        let activeProvider = primaryProvider;
+        for (const cfg of providerChain) {
+            const eventsRes = await fetch(buildProviderUrl(cfg, `/sports/${sportKey}/events`), { headers: cfg.headers });
+            if (eventsRes.ok) {
+                const json = await eventsRes.json();
+                if (Array.isArray(json)) {
+                    events = json;
+                    activeProvider = cfg;
+                    break;
+                }
+            }
+            console.warn(`[PLAYER PROPS API] Events fetch failed via ${cfg.provider}: HTTP ${eventsRes.status}`);
+        }
+        if (!events) throw new Error('Failed to fetch events from configured odds provider(s)');
 
         // Limit optional batch window to next 36 hours (or caller override via ?hours=...) to protect Odds API credits
         const { searchParams } = new URL(request.url);
@@ -166,12 +199,22 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            console.log(`[PLAYER PROPS API] Fetching props for ${event.away_team} @ ${event.home_team}...`);
+            console.log(`[PLAYER PROPS API] Fetching props for ${event.away_team} @ ${event.home_team} via ${activeProvider.provider}...`);
 
-            const propsRes = await fetch(`https://api.the-odds-api.com/v4/sports/${sportKey}/events/${event.id}/odds?apiKey=${API_KEY}&regions=us&markets=${markets}&oddsFormat=american&bookmakers=fanduel,draftkings,pinnacle`);
+            const requestMarkets =
+                activeProvider.provider === 'propline' && sport === 'EPL'
+                    ? markets.replace('player_goal_scorer_anytime', 'anytime_goal_scorer')
+                    : markets;
+            const propsUrl = buildProviderUrl(activeProvider, `/sports/${sportKey}/events/${event.id}/odds`, {
+                regions: 'us',
+                markets: requestMarkets,
+                oddsFormat: 'american',
+                bookmakers: 'fanduel,draftkings,pinnacle',
+            });
+            const propsRes = await fetch(propsUrl, { headers: activeProvider.headers });
 
-            const rem = propsRes.headers.get('x-requests-remaining');
-            if (rem !== null) remainingCredits = Number(rem);
+            const rem = getRemainingFromHeaders(propsRes, activeProvider);
+            if (rem !== null) remainingCredits = rem;
 
             if (!propsRes.ok) {
                 console.error(`[PLAYER PROPS API] Failed to fetch props for ${event.id}: ${propsRes.status}`);
@@ -198,7 +241,7 @@ export async function POST(request: NextRequest) {
                 if (!bookmaker.markets || bookmaker.markets.length === 0) continue;
 
                 for (const market of bookmaker.markets) {
-                    const marketKey = market.key;
+                    const marketKey = MARKET_KEY_ALIASES[market.key] || market.key;
                     if (!market.outcomes || seenMarkets.has(marketKey)) continue;
                     seenMarkets.add(marketKey);
 
@@ -207,41 +250,47 @@ export async function POST(request: NextRequest) {
                     const playerMap = new Map<string, any>();
 
                     market.outcomes.forEach((outcome: any) => {
-                        const playerName = outcome.description;
-                        if (!playerName) return;
-                        const playerKey = `${playerName}_${marketKey}`;
+                        const parsed = parseProviderPropOutcome(outcome, isOneSided);
+                        if (!parsed) return;
+
+                        const lineToken = String(parsed.line).replace('.', 'p');
+                        const altTag = parsed.isAlt ? `_${lineToken}_alt` : '';
+                        const playerKey = `${parsed.playerName}_${marketKey}${altTag}`;
 
                         if (!playerMap.has(playerKey)) {
                             playerMap.set(playerKey, {
-                                id: `${event.id}_${playerName.replace(/\s+/g, '_')}_${marketKey}`,
-                                gameId: event.id,
-                                playerName: playerName,
-                                playerId: playerName.replace(/\s+/g, '_'),
+                                id: `${event.id}_${parsed.playerName.replace(/\s+/g, '_')}_${marketKey}${altTag}`,
+                                gameId: String(event.id),
+                                playerName: parsed.playerName,
+                                playerId: parsed.playerName.replace(/\s+/g, '_'),
                                 matchup: `${event.away_team} @ ${event.home_team}`,
                                 commenceTime: event.commence_time,
                                 market: marketDisplayName,
                                 marketKey: marketKey,
                                 sport: sport,
+                                isAlt: parsed.isAlt,
+                                line: parsed.line,
                                 updatedAt: new Date().toISOString(),
                             });
                         }
 
                         const prop = playerMap.get(playerKey);
-                        if (outcome.name === 'Over') {
-                            prop.line = outcome.point;
-                            prop.overOdds = outcome.price;
-                        } else if (outcome.name === 'Under') {
-                            prop.line = outcome.point;
-                            prop.underOdds = outcome.price;
-                        } else if (outcome.name === 'Yes' && isOneSided) {
-                            prop.line = 0.5;
-                            prop.overOdds = outcome.price;
+                        if (parsed.side === 'over') {
+                            prop.line = parsed.line;
+                            prop.overOdds = parsed.price;
+                            if (parsed.isAlt && prop.underOdds === undefined) prop.underOdds = null;
+                        } else if (parsed.side === 'under') {
+                            prop.line = parsed.line;
+                            prop.underOdds = parsed.price;
+                        } else if (parsed.side === 'yes') {
+                            prop.line = parsed.line;
+                            prop.overOdds = parsed.price;
                             prop.underOdds = null;
                         }
                     });
 
                     for (const prop of playerMap.values()) {
-                        if (isOneSided) {
+                        if (isOneSided || prop.isAlt) {
                             if (prop.overOdds === undefined) continue;
                         } else if (prop.line === undefined || prop.overOdds === undefined || prop.underOdds === undefined) {
                             continue;
@@ -253,15 +302,28 @@ export async function POST(request: NextRequest) {
             }
 
             if (propsToSave.length > 0) {
-                await batchSetRestDocs('player_props', propsToSave);
+                if (canSpendFirestore({ writes: propsToSave.length })) {
+                    await batchSetRestDocs('player_props', propsToSave);
+                } else {
+                    console.warn(`[PLAYER PROPS API] Daily write budget reached; stopping before writing ${propsToSave.length} props.`);
+                    break;
+                }
             }
 
             // Small delay to respect rate limits
             await new Promise(r => setTimeout(r, 250));
         }
 
+        if (count > 0) {
+            try {
+                await publishPlayerPropsSnapshot();
+            } catch (snapErr: any) {
+                console.warn('[PLAYER PROPS API] Snapshot publish skipped:', snapErr?.message);
+            }
+            invalidatePlayerPropsCache();
+        }
         console.log(`[PLAYER PROPS API] Successfully synced ${count} ${sport} props across ${eventsSynced} event(s).`);
-        return NextResponse.json({ success: true, count, eventsSynced, sport, remainingCredits });
+        return NextResponse.json({ success: true, provider: activeProvider.provider, count, eventsSynced, sport, remainingCredits });
     } catch (error: any) {
         console.error("[PLAYER PROPS API] Error:", error);
         return NextResponse.json({ error: error.message }, { status: 500 });

@@ -1,14 +1,14 @@
 """
 run_nfl_engine.py
 -----------------
-Autonomous execution and validation runner for the SharpSim NFL Predictive Simulation Model.
+Autonomous execution and validation runner for the StatLoq NFL Predictive Simulation Model.
 Performs:
 1. Matchup ingestion from ESPN and The Odds API.
 2. Opponent-adjusted EPA handicapping, personnel (QB/OL) downgrades, and weather calculations.
 3. 25,000-iteration discrete Monte Carlo simulations capturing NFL key numbers.
 4. +EV betting signal calculations with Quarter-Kelly sizing.
 5. Direct ingestion into Firestore collections:
-   - `model_predictions`: Standardized SharpSim accuracy and model projection schema.
+   - `model_predictions`: Standardized StatLoq accuracy and model projection schema.
    - `daily_games`: Standardized odds and game registry.
 6. JSON artifact generation in `python/nfl_model/data/nfl_projections.json`.
 7. Diagnostic terminal report comparing model projections against opening consensus lines.
@@ -137,7 +137,7 @@ def save_firestore_doc(collection: str, doc_id: str, doc_data: Dict[str, Any], a
 def main():
     force_lock = "--lock" in sys.argv or "--freeze" in sys.argv
     print("=" * 88)
-    print(f" [NFL] SHARPSIM QUANTITATIVE SIMULATION & FAIR LINE GENERATOR {'[LOCKDOWN MODE]' if force_lock else ''}")
+    print(f" [NFL] STATLOQ QUANTITATIVE SIMULATION & FAIR LINE GENERATOR {'[LOCKDOWN MODE]' if force_lock else ''}")
     print("=" * 88)
 
     # 1. Ingest Data
@@ -223,7 +223,7 @@ def main():
         is_frozen = is_lockdown
         frozen_at = datetime.now(timezone.utc).isoformat() if is_frozen else None
 
-        # SharpSim Firestore Schema for model_predictions
+        # StatLoq Firestore Schema for model_predictions
         pred_doc = {
             "gameId": m.game_id,
             "sport": "NFL",

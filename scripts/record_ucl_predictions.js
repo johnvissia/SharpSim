@@ -3,7 +3,7 @@
  * ---------------------------------
  * 1. Fetches tomorrow's (2026-10-14) UCL schedule from ESPN.
  * 2. Runs each matchup through the UCL Dixon-Coles Cross-League Engine (port 8001).
- * 3. Formats predictions into SharpSim standardized model prediction schema.
+ * 3. Formats predictions into StatLoq standardized model prediction schema.
  * 4. Signs in anonymously and records/updates each snapshot in Firestore `model_predictions`.
  */
 
@@ -112,7 +112,7 @@ async function run() {
 
     const lambdaHome = parseFloat(m.lambda_home.toFixed(2));
     const lambdaAway = parseFloat(m.lambda_away.toFixed(2));
-    const margin = parseFloat((lambdaAway - lambdaHome).toFixed(2)); // SharpSim convention: <0 is home favorite, >0 is away favorite
+    const margin = parseFloat((lambdaAway - lambdaHome).toFixed(2)); // StatLoq convention: <0 is home favorite, >0 is away favorite
     const winH = Math.round(m.p_home * 100);
     const winA = Math.round(m.p_away * 100);
     const draw = Math.round(m.p_draw * 100);

@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { resilientGetCollection } from '@/lib/firestore-rest';
+import { getCachedUpcomingPlayerProps } from '@/lib/player-props-cache';
+import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
     try {
-        const allProps = await resilientGetCollection('player_props');
+        const { props: allProps } = await getCachedUpcomingPlayerProps();
 
         const now = new Date().getTime();
         // Filter out props for games that have already started, and restrict predictions to NBA
@@ -37,8 +39,11 @@ export async function GET(request: NextRequest) {
                     );
                 }
             }
-            const statsSnapshots = await Promise.all(statsPromises);
+            const statsSnapshots = canSpendFirestore({ reads: statsPromises.length * 15 })
+                ? await Promise.all(statsPromises)
+                : [];
             statsSnapshots.forEach(snapshot => {
+                recordFirestoreUsage({ reads: Math.max(1, snapshot.size), source: 'predict-props:stats' });
                 snapshot.docs.forEach(doc => {
                     const data = doc.data();
                     const name = data.playerName;

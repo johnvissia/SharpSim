@@ -31,7 +31,9 @@ try {
 
 const API_KEY = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUpRKM1-KZB0dg36_0WBSQE';
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498';
+const PROPLINE_API_KEY = process.env.PROPLINE_API_KEY || '';
 const ODDS_API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY || '';
+const USE_PROPLINE = Boolean(PROPLINE_API_KEY) && process.env.ODDS_PROVIDER !== 'the_odds_api';
 
 // Sports actively synced every day (Odds API + Models).
 // UCL and NHL are intentionally paused until further notice to conserve Odds API quota.
@@ -278,23 +280,29 @@ async function phase2IngestOdds(token) {
   let remainingCredits = null;
   const bySport = {};
 
-  if (!ODDS_API_KEY) {
-    console.warn('⚠️ No ODDS_API_KEY found, skipping live odds update.');
+  if (!PROPLINE_API_KEY && !ODDS_API_KEY) {
+    console.warn('⚠️ Neither PROPLINE_API_KEY nor ODDS_API_KEY found, skipping live odds update.');
     return { totalOddsGames: 0, remainingCredits, bySport };
   }
 
-  // Check active sports first (0 credit cost) so off-season sports are skipped cleanly
+  const providerName = USE_PROPLINE ? 'propline' : 'the_odds_api';
+  const baseUrl = USE_PROPLINE ? 'https://api.prop-line.com/v1' : 'https://api.the-odds-api.com/v4';
+  const reqHeaders = USE_PROPLINE
+    ? { 'X-API-Key': PROPLINE_API_KEY, 'User-Agent': 'StatLoq/1.0' }
+    : { 'User-Agent': 'StatLoq/1.0' };
+  const keyParam = USE_PROPLINE ? '' : `apiKey=${ODDS_API_KEY}`;
+  console.log(`  Using provider: ${providerName}`);
+
+  // Check active sports first so off-season sports are skipped cleanly
   let activeSportKeys = null;
   try {
-    const sportsRes = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${ODDS_API_KEY}`, {
-      headers: { 'User-Agent': 'Mozilla/5.0' }
-    });
+    const sportsRes = await fetch(`${baseUrl}/sports${keyParam ? `?${keyParam}` : ''}`, { headers: reqHeaders });
     if (sportsRes.ok) {
       const sportsList = await sportsRes.json();
       if (Array.isArray(sportsList)) {
-        activeSportKeys = new Set(sportsList.filter(s => s.active).map(s => s.key));
+        activeSportKeys = new Set(sportsList.filter(s => s.active !== false).map(s => s.key));
       }
-      const rem = sportsRes.headers.get('x-requests-remaining');
+      const rem = USE_PROPLINE ? sportsRes.headers.get('x-daily-remaining') : sportsRes.headers.get('x-requests-remaining');
       if (rem !== null) remainingCredits = Number(rem);
     } else {
       console.warn(`  ⚠️ Could not check active sports list (HTTP ${sportsRes.status}); falling back to querying all configured sports.`);
@@ -304,31 +312,38 @@ async function phase2IngestOdds(token) {
   }
 
   for (const item of SPORTS_CONFIG) {
-    if (activeSportKeys && !activeSportKeys.has(item.oddsKey)) {
+    if (
+      activeSportKeys &&
+      !activeSportKeys.has(item.oddsKey) &&
+      !(item.oddsKey === 'americanfootball_nfl' && activeSportKeys.has('football_nfl'))
+    ) {
       bySport[item.sport] = { status: 'off_season', count: 0 };
-      console.log(`  • [${item.sport}] Off-season / inactive on The Odds API — skipped (0 credits).`);
+      console.log(`  • [${item.sport}] Off-season / inactive on ${providerName} — skipped.`);
       continue;
     }
 
     try {
-      const url = `https://api.the-odds-api.com/v4/sports/${item.oddsKey}/odds/?apiKey=${ODDS_API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`;
-      let res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      const query = USE_PROPLINE
+        ? 'regions=us&markets=h2h,spreads,totals&oddsFormat=american&bookmakers=draftkings,fanduel,pinnacle,betmgm'
+        : `apiKey=${ODDS_API_KEY}&regions=us&markets=h2h,spreads,totals&oddsFormat=american`;
+      const url = `${baseUrl}/sports/${item.oddsKey}/odds?${query}`;
+      let res = await fetch(url, { headers: reqHeaders });
 
       // Retry once on transient rate limit (429)
       if (res.status === 429) {
         console.warn(`  ⚠️ Rate limited (HTTP 429) for ${item.sport}, retrying after 2s...`);
         await new Promise(r => setTimeout(r, 2000));
-        res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        res = await fetch(url, { headers: reqHeaders });
       }
 
-      const rem = res.headers.get('x-requests-remaining');
+      const rem = USE_PROPLINE ? res.headers.get('x-daily-remaining') : res.headers.get('x-requests-remaining');
       if (rem !== null) remainingCredits = Number(rem);
 
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         bySport[item.sport] = { status: `error_${res.status}`, count: 0 };
         if (res.status === 401 || res.status === 403) {
-          console.warn(`  ⚠️ The Odds API quota reached or key invalid for ${item.sport} (HTTP ${res.status}): ${errBody}. Stopping odds fetches.`);
+          console.warn(`  ⚠️ ${providerName} quota reached or key invalid for ${item.sport} (HTTP ${res.status}): ${errBody}. Stopping odds fetches.`);
           break;
         }
         console.warn(`  ⚠️ Failed to fetch odds for ${item.sport} (HTTP ${res.status}): ${errBody}`);
@@ -345,24 +360,53 @@ async function phase2IngestOdds(token) {
       const batch = [];
       const now = Date.now();
       const freezeBufferMs = 15 * 60 * 1000;
+      const maxLookaheadMs = 7 * 24 * 60 * 60 * 1000;
       let skippedFrozen = 0;
 
       for (const game of data) {
         const gameStart = new Date(game.commence_time).getTime();
-        if (now >= gameStart - freezeBufferMs) {
+        if (now >= gameStart - freezeBufferMs || gameStart - now > maxLookaheadMs) {
           skippedFrozen++;
           continue;
         }
 
+        const homeTeam = String(game.home_team || '');
+        const awayTeam = String(game.away_team || '');
+        const compactBooks = (game.bookmakers || [])
+          .filter(b => !USE_PROPLINE || ['draftkings', 'fanduel', 'pinnacle', 'betmgm'].includes(b.key))
+          .map(b => {
+            const markets = (b.markets || [])
+              .filter(m => ['h2h', 'spreads', 'totals'].includes(m.key) && (!m.line_type || m.line_type === 'main') && !m.period && !m.team)
+              .slice(0, 3)
+              .map(m => ({
+                key: m.key,
+                outcomes: (m.outcomes || []).map(o => {
+                  let name = String(o.name || '');
+                  if (o.side === 'home' && homeTeam) name = homeTeam;
+                  else if (o.side === 'away' && awayTeam) name = awayTeam;
+                  else if (o.side === 'draw') name = 'Draw';
+                  return {
+                    name,
+                    price: Number(o.price ?? 0),
+                    ...(o.point !== null && o.point !== undefined ? { point: Number(o.point) } : {}),
+                  };
+                }),
+              }));
+            return markets.length > 0 ? { key: b.key, title: b.title || b.key, markets } : null;
+          })
+          .filter(Boolean);
+
+        if (compactBooks.length === 0) continue;
+
         batch.push({
-          id: game.id,
+          id: String(game.id),
           data: {
-            id: game.id,
-            sportKey: game.sport_key,
+            id: String(game.id),
+            sportKey: game.sport_key === 'football_nfl' ? 'americanfootball_nfl' : game.sport_key,
             commenceTime: game.commence_time,
-            homeTeam: game.home_team,
-            awayTeam: game.away_team,
-            bookmakerOdds: game.bookmakers?.map(b => JSON.stringify(b)) || []
+            homeTeam,
+            awayTeam,
+            bookmakerOdds: compactBooks.map(b => JSON.stringify(b)),
           }
         });
         totalOddsGames++;
@@ -538,12 +582,90 @@ async function phase3RunModels(token) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PHASE 4: Publish Single-Document Public Snapshots (1 write each!)
+// ─────────────────────────────────────────────────────────────────────────────
+async function phase4PublishSnapshots(token) {
+  console.log('\n[PHASE 4] 📦 Publishing Single-Document Public Snapshots...');
+  const MAX_BYTES = 900000;
+  const results = {};
+
+  // Optional: If PROD_URL + CRON_SECRET are set, trigger full server-side snapshot rebuild (includes dashboard)
+  const prodUrl = process.env.PROD_URL;
+  const cronSecret = process.env.CRON_SECRET;
+  if (prodUrl && cronSecret) {
+    try {
+      const res = await fetch(`${prodUrl.replace(/\/$/, '')}/api/publish-snapshots`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cronSecret}` },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        console.log('  ✓ Published all snapshots via /api/publish-snapshots:', JSON.stringify(json.results || {}));
+        return json.results || {};
+      }
+      console.warn(`  ⚠️ /api/publish-snapshots returned HTTP ${res.status}; falling back to REST snapshots.`);
+    } catch (e) {
+      console.warn('  ⚠️ /api/publish-snapshots call failed; falling back to REST snapshots:', e.message);
+    }
+  }
+
+  // Standalone REST publish for model_predictions
+  try {
+    let predictions = await getCollection(token, 'model_predictions', 500, 3);
+    predictions.sort((a, b) => new Date(b.startTime || 0).getTime() - new Date(a.startTime || 0).getTime());
+    while (predictions.length > 50 && Buffer.byteLength(JSON.stringify(predictions), 'utf8') > MAX_BYTES - 10000) {
+      predictions = predictions.slice(0, Math.floor(predictions.length * 0.85));
+    }
+    const payload = {
+      version: 1,
+      name: 'model_predictions',
+      updatedAt: new Date().toISOString(),
+      count: predictions.length,
+      byteSize: Buffer.byteLength(JSON.stringify(predictions), 'utf8'),
+      data: predictions,
+    };
+    await batchSetDocs(token, 'snapshots', [{ id: 'model_predictions', data: payload }]);
+    results.model_predictions = { count: predictions.length, byteSize: payload.byteSize };
+    console.log(`  ✓ Published snapshots/model_predictions (${predictions.length} items, ${(payload.byteSize / 1024).toFixed(1)} KB)`);
+  } catch (e) {
+    console.warn('  ⚠️ Failed to publish snapshots/model_predictions:', e.message);
+  }
+
+  // Standalone REST publish for player_props (active 48h window)
+  try {
+    const now = Date.now();
+    const minIso = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+    const maxIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
+    const allProps = await getCollection(token, 'player_props', 300, 4);
+    let props = allProps.filter(p => p.commenceTime && p.commenceTime >= minIso && p.commenceTime <= maxIso);
+    while (props.length > 50 && Buffer.byteLength(JSON.stringify(props), 'utf8') > MAX_BYTES - 10000) {
+      props = props.slice(0, Math.floor(props.length * 0.85));
+    }
+    const payload = {
+      version: 1,
+      name: 'player_props',
+      updatedAt: new Date().toISOString(),
+      count: props.length,
+      byteSize: Buffer.byteLength(JSON.stringify(props), 'utf8'),
+      data: props,
+    };
+    await batchSetDocs(token, 'snapshots', [{ id: 'player_props', data: payload }]);
+    results.player_props = { count: props.length, byteSize: payload.byteSize };
+    console.log(`  ✓ Published snapshots/player_props (${props.length} items, ${(payload.byteSize / 1024).toFixed(1)} KB)`);
+  } catch (e) {
+    console.warn('  ⚠️ Failed to publish snapshots/player_props:', e.message);
+  }
+
+  return results;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // MASTER RUNNER ENTRYPOINT
 // ─────────────────────────────────────────────────────────────────────────────
 async function runDailyMasterSync() {
   const startTime = Date.now();
   console.log('================================================================');
-  console.log('🏆 SHARPSIM MASTER DAILY AUTOMATION RUNNER');
+  console.log('🏆 STATLOQ MASTER DAILY AUTOMATION RUNNER');
   console.log('Time:', new Date().toISOString());
   console.log('================================================================');
 
@@ -562,6 +684,9 @@ async function runDailyMasterSync() {
 
   // Step 3: Run models & generate clean projections
   const modelsRes = await phase3RunModels(token);
+
+  // Step 4: Publish single-document public snapshots
+  await phase4PublishSnapshots(token);
 
   const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log('\n================================================================');

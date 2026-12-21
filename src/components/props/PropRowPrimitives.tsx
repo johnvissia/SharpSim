@@ -263,10 +263,10 @@ export function PlayerTrendPanel({
       <div className="pt-1">
         <div className="relative h-28 flex items-end justify-around gap-1.5 sm:gap-2.5 border-b border-slate-800/80">
           <div
-            className="absolute left-0 right-0 border-t border-dashed border-slate-400/50 pointer-events-none z-10 flex items-center justify-end"
+            className="absolute left-0 right-0 h-0 border-t border-dashed border-slate-400/50 pointer-events-none z-10"
             style={{ bottom: `${lineBottomPct}%` }}
           >
-            <span className="text-[10px] font-mono text-slate-300 bg-[#0b0e17] pl-1.5 -translate-y-1/2 tabular-nums">
+            <span className="absolute right-0 top-0 text-[10px] font-mono text-slate-300 bg-[#0b0e17] pl-1.5 -translate-y-1/2 tabular-nums leading-none">
               {line}
             </span>
           </div>

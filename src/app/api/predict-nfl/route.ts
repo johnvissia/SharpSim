@@ -129,7 +129,7 @@ export async function GET(request: NextRequest) {
         const awayExpectedPts = 21.8 + (awayBlendedEPA * 63.5) - (hca * 0.45);
 
         const projectedMargin = homeExpectedPts - awayExpectedPts;
-        const projectedSpread = -Math.round(projectedMargin * 2) / 2; // SharpSim convention
+        const projectedSpread = -Math.round(projectedMargin * 2) / 2; // StatLoq convention
         const projectedTotal = Math.round((homeExpectedPts + awayExpectedPts) * 2) / 2;
 
         const spreadEdge = marketSpread - projectedSpread;

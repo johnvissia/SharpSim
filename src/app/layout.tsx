@@ -16,10 +16,10 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || 'https://sharpsim.vercel.app'),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || 'https://statloq.vercel.app'),
   title: {
-    default: 'SharpSim: Sports Analytics & Edge Simulation',
-    template: '%s | SharpSim',
+    default: 'StatLoq: Sports Analytics & Edge Simulation',
+    template: '%s | StatLoq',
   },
   description: 'Real-time sports betting simulation, algorithmic edge modeling, live odds aggregation, and disciplined bankroll training.',
   keywords: [
@@ -32,19 +32,19 @@ export const metadata: Metadata = {
     'EPL predictions',
     'sports data analytics',
   ],
-  authors: [{ name: 'SharpSim Team' }],
-  creator: 'SharpSim',
+  authors: [{ name: 'StatLoq Team' }],
+  creator: 'StatLoq',
   openGraph: {
     type: 'website',
     locale: 'en_US',
-    url: 'https://sharpsim.vercel.app',
-    title: 'SharpSim: Sports Analytics & Edge Simulation',
+    url: 'https://statloq.vercel.app',
+    title: 'StatLoq: Sports Analytics & Edge Simulation',
     description: 'Algorithmic sports betting models, expected value detection, and risk-free simulation tracking.',
-    siteName: 'SharpSim',
+    siteName: 'StatLoq',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'SharpSim: Sports Analytics & Edge Simulation',
+    title: 'StatLoq: Sports Analytics & Edge Simulation',
     description: 'Algorithmic sports betting models, expected value detection, and risk-free simulation tracking.',
   },
 };

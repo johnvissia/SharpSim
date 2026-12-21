@@ -2,8 +2,8 @@ import { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'SharpSim: Sports Analytics & Edge Simulation',
-    short_name: 'SharpSim',
+    name: 'StatLoq: Sports Analytics & Edge Simulation',
+    short_name: 'StatLoq',
     description: 'Real-time sports betting simulation, algorithmic edge modeling, and bankroll tracking.',
     start_url: '/dashboard',
     display: 'standalone',

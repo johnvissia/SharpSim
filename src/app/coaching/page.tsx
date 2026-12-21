@@ -31,10 +31,10 @@ export default function CoachingPage() {
     },
     {
       icon: TrendingUp,
-      title: 'The Vantage Alignment Grade',
+      title: 'The StatLoq Alignment Grade',
       badge: 'Feature 02',
       description:
-        'Grades your daily wagers against SharpSim mathematical projections. Measures how much closing line value (CLV) and edge you captured.',
+        'Grades your daily wagers against StatLoq mathematical projections. Measures how much closing line value (CLV) and edge you captured.',
       color: 'text-emerald-400',
       bgColor: 'bg-emerald-500/10 border-emerald-500/20'
     },

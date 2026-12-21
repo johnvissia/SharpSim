@@ -1,8 +1,10 @@
 import { unstable_cache, revalidateTag } from 'next/cache';
 import { db } from '@/lib/firebase';
+import { assertFirestoreBudget, recordFirestoreUsage } from '@/lib/firestore-quota';
+import { readSnapshot, clearSnapshotMemoryCache } from '@/lib/snapshots';
 
 export const PLAYER_PROPS_CACHE_TAG = 'player-props-upcoming';
-export const PLAYER_PROPS_TTL_SECONDS = 300; // 5 minutes
+export const PLAYER_PROPS_TTL_SECONDS = 900; // 15 minutes (invalidated automatically on write)
 const MEMORY_TTL_MS = PLAYER_PROPS_TTL_SECONDS * 1000;
 
 export interface CachedPlayerProp {
@@ -68,6 +70,21 @@ let memoryCache: { expiresAt: number; payload: CachedPropsPayload } | null = nul
 let inFlightPromise: Promise<CachedPropsPayload> | null = null;
 
 async function fetchUpcomingPropsFromFirestore(): Promise<CachedPropsPayload> {
+  // 1. FAST PATH: Read the single-document `snapshots/player_props` (1 Firestore read vs ~254!)
+  try {
+    const snap = await readSnapshot<CachedPlayerProp[]>('player_props');
+    if (snap && Array.isArray(snap.data)) {
+      return {
+        props: snap.data,
+        cachedAt: snap.updatedAt || new Date().toISOString(),
+      };
+    }
+  } catch {
+    // Fall through to legacy query if snapshot is unavailable
+  }
+
+  // 2. Fallback: Legacy range query on `player_props` collection
+  assertFirestoreBudget({ reads: 250 }, 'player-props-cache');
   const now = Date.now();
   // Match the 48-hour active slate (with a 2h lookback for games just started)
   const minIso = new Date(now - 2 * 60 * 60 * 1000).toISOString();
@@ -79,6 +96,8 @@ async function fetchUpcomingPropsFromFirestore(): Promise<CachedPropsPayload> {
     .where('commenceTime', '<=', maxIso)
     .orderBy('commenceTime')
     .get();
+
+  recordFirestoreUsage({ reads: Math.max(1, snapshot.size), source: 'player-props-cache' });
 
   const props: CachedPlayerProp[] = [];
   snapshot.forEach(doc => {
@@ -141,6 +160,7 @@ export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload
 
 export function invalidatePlayerPropsCache(): void {
   memoryCache = null;
+  clearSnapshotMemoryCache('player_props');
   try {
     revalidateTag(PLAYER_PROPS_CACHE_TAG);
   } catch {

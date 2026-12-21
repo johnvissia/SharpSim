@@ -1,6 +1,8 @@
 // src/app/api/fetch-game-props/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { batchSetRestDocs } from '@/lib/firestore-rest';
+import { canSpendFirestore } from '@/lib/firestore-quota';
+import { verifyApiAuth } from '@/lib/api-auth';
 import {
   getCachedUpcomingPlayerProps,
   invalidatePlayerPropsCache,
@@ -99,7 +101,25 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // 1. FAST SHARED CACHE CHECK: Use 5-minute cached upcoming props (0 Odds API cost, minimal Firestore reads)
+    // 1. Check Admin / CRON authorization before ever allowing a forced live Odds API call
+    let isAuthorizedForLive = false;
+    if (forceRefresh) {
+      const authCheck = await verifyApiAuth(request);
+      if (!authCheck.authorized) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Live force refresh is restricted to admins and scheduled syncs.',
+            source: 'restricted',
+            props: [],
+          },
+          { status: 403 }
+        );
+      }
+      isAuthorizedForLive = true;
+    }
+
+    // 2. FAST SHARED CACHE CHECK: Serve from `snapshots/player_props` (0 Odds API cost, 0–1 Firestore reads)
     if (!forceRefresh) {
       try {
         const cachedPayload = await getCachedUpcomingPlayerProps();
@@ -121,7 +141,7 @@ export async function GET(request: NextRequest) {
         });
 
         if (matched.length > 0) {
-          console.log(`Serving ${matched.length} ${sport} player props from shared 5m cache (0 API quota used)`);
+          console.log(`Serving ${matched.length} ${sport} player props from shared snapshot cache (0 API quota used)`);
           return NextResponse.json(
             {
               success: true,
@@ -131,7 +151,7 @@ export async function GET(request: NextRequest) {
             },
             {
               headers: {
-                'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+                'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800',
               },
             }
           );
@@ -139,6 +159,30 @@ export async function GET(request: NextRequest) {
       } catch (cacheErr: any) {
         console.warn('Shared player_props cache check skipped:', cacheErr.message);
       }
+
+      // 3. Cache miss: only admins / scheduled cron may fall through to The Odds API
+      const authCheck = await verifyApiAuth(request);
+      if (!authCheck.authorized) {
+        return NextResponse.json(
+          {
+            success: true,
+            props: [],
+            count: 0,
+            source: 'cache_miss',
+            message: 'Props for this matchup are not cached yet. Scheduled syncs load props automatically.',
+          },
+          {
+            headers: {
+              'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+            },
+          }
+        );
+      }
+      isAuthorizedForLive = true;
+    }
+
+    if (!isAuthorizedForLive) {
+      return NextResponse.json({ success: false, props: [], error: 'Unauthorized' }, { status: 401 });
     }
     
     const API_KEY = process.env.ODDS_API_KEY || process.env.NEXT_PUBLIC_ODDS_API_KEY;
@@ -341,8 +385,8 @@ export async function GET(request: NextRequest) {
 
     console.log(`✅ Parsed ${props.length} ${sport} player props (${mainPropsByPlayer.size} main, ${altPropsMap.size} alt)`);
 
-    // Cache newly fetched props into Firestore player_props for instant 0-cost retrieval
-    if (props.length > 0) {
+    // Cache newly fetched props into Firestore player_props for instant 0-cost retrieval (if within daily write budget)
+    if (props.length > 0 && canSpendFirestore({ writes: props.length })) {
       const matchupStr = data.away_team && data.home_team
         ? `${data.away_team} @ ${data.home_team}`
         : (awayTeam && homeTeam) ? `${awayTeam} @ ${homeTeam}` : '';
@@ -360,6 +404,8 @@ export async function GET(request: NextRequest) {
       batchSetRestDocs('player_props', docsToSave)
         .then(() => invalidatePlayerPropsCache())
         .catch(e => console.warn('Cache write to player_props failed:', e.message));
+    } else if (props.length > 0) {
+      console.warn(`[fetch-game-props] Skipped Firestore cache write of ${props.length} props to protect daily write quota.`);
     }
 
     return NextResponse.json({

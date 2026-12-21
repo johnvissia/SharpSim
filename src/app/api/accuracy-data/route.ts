@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
+import { assertFirestoreBudget, canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
+import { readSnapshot } from '@/lib/snapshots';
 
 export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const cachedByLimit = new Map<number, { expiresAt: number; predictions: any[]; cachedAt: string }>();
 
 function parseFirestoreValue(val: any): any {
     if (!val) return null;
@@ -24,6 +30,7 @@ function parseFirestoreValue(val: any): any {
 }
 
 async function fetchFromRestApi(limit: number): Promise<any[]> {
+    assertFirestoreBudget({ reads: limit }, 'accuracy-data:rest');
     const projectId = process.env.FIREBASE_PROJECT_ID || 'studio-5044041186-4b498';
     const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCsZFIQYt7yAUpRKM1-KZB0dg36_0WBSQE';
     const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/model_predictions?key=${apiKey}&pageSize=${limit}`;
@@ -31,6 +38,7 @@ async function fetchFromRestApi(limit: number): Promise<any[]> {
     if (!res.ok) throw new Error(`REST API fetch failed: ${res.statusText}`);
     const data = await res.json();
     const docs = data.documents || [];
+    recordFirestoreUsage({ reads: Math.max(1, docs.length), source: 'accuracy-data:rest' });
     return docs.map((d: any) => {
         const id = d.name.split('/').pop();
         const obj: any = { id };
@@ -45,33 +53,60 @@ export async function GET(request: NextRequest) {
     try {
         const { searchParams } = new URL(request.url);
         const sportParam = searchParams.get('sport');
-        const limitParam = parseInt(searchParams.get('limit') || '500', 10);
+        const limitParam = Math.min(Math.max(parseInt(searchParams.get('limit') || '500', 10) || 500, 1), 1000);
+        const now = Date.now();
 
-        let predictions: any[] = [];
+        let allPredictions: any[] = [];
+        const existingCache = cachedByLimit.get(limitParam);
 
-        try {
-            const snapshot = await db
-                .collection('model_predictions')
-                .orderBy('startTime', 'desc')
-                .limit(limitParam)
-                .get();
+        if (existingCache && existingCache.expiresAt > now) {
+            allPredictions = existingCache.predictions;
+        } else if (!canSpendFirestore({ reads: 1 }) && existingCache) {
+            allPredictions = existingCache.predictions;
+        } else {
+            // 1. FAST PATH: Read single-document `snapshots/model_predictions` (1 Firestore read vs 500!)
+            try {
+                const snap = await readSnapshot<any[]>('model_predictions');
+                if (snap && Array.isArray(snap.data)) {
+                    allPredictions = snap.data.slice(0, limitParam);
+                }
+            } catch {
+                // Fall through to legacy query if snapshot unavailable
+            }
 
-            predictions = snapshot.docs.map(doc => ({
-                id: doc.id,
-                ...doc.data()
-            }));
-        } catch (dbErr) {
-            console.warn('[accuracy-data] Admin SDK query failed, using Firestore REST fallback:', dbErr);
-            predictions = await fetchFromRestApi(limitParam);
-            predictions.sort((a, b) => new Date(b.startTime || 0).getTime() - new Date(a.startTime || 0).getTime());
+            if (allPredictions.length === 0) {
+                try {
+                    assertFirestoreBudget({ reads: limitParam }, 'accuracy-data');
+                    const snapshot = await db
+                        .collection('model_predictions')
+                        .orderBy('startTime', 'desc')
+                        .limit(limitParam)
+                        .get();
+                    recordFirestoreUsage({ reads: Math.max(1, snapshot.size), source: 'accuracy-data' });
+
+                    allPredictions = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data()
+                    }));
+                } catch (dbErr) {
+                    console.warn('[accuracy-data] Admin SDK query failed, using Firestore REST fallback:', dbErr);
+                    allPredictions = await fetchFromRestApi(limitParam);
+                    allPredictions.sort((a, b) => new Date(b.startTime || 0).getTime() - new Date(a.startTime || 0).getTime());
+                }
+            }
+            cachedByLimit.set(limitParam, {
+                expiresAt: now + CACHE_TTL_MS,
+                predictions: allPredictions,
+                cachedAt: new Date(now).toISOString(),
+            });
         }
 
+        let predictions = allPredictions;
         if (sportParam && sportParam !== 'ALL') {
             predictions = predictions.filter((p: any) => p.sport?.toUpperCase() === sportParam.toUpperCase());
         }
 
         // Strictly filter out any pending predictions that are scheduled more than 36 hours away (too far out to predict/lock)
-        const now = Date.now();
         predictions = predictions.filter((p: any) => {
             if (p.status === 'pending' && p.startTime) {
                 const timeUntilStart = new Date(p.startTime).getTime() - now;
@@ -82,7 +117,10 @@ export async function GET(request: NextRequest) {
             return true;
         });
 
-        return NextResponse.json({ predictions });
+        return NextResponse.json(
+            { predictions },
+            { headers: { 'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800' } }
+        );
     } catch (error: any) {
         console.error('[accuracy-data] Error:', error);
         return NextResponse.json({ error: error.message }, { status: 500 });

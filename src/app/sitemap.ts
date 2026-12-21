@@ -1,7 +1,7 @@
 import { MetadataRoute } from 'next';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://sharpsim.vercel.app';
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://statloq.vercel.app';
   const lastModified = new Date();
 
   const routes = [

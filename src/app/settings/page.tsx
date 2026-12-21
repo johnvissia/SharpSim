@@ -97,7 +97,7 @@ export default function SettingsPage() {
 
     useEffect(() => {
         try {
-            const saved = localStorage.getItem('sharpsim_favorite_leagues');
+            const saved = localStorage.getItem('statloq_favorite_leagues');
             if (saved) setLocalFavoriteLeagues(JSON.parse(saved));
         } catch (e) { }
     }, []);
@@ -198,7 +198,7 @@ export default function SettingsPage() {
 
         setLocalFavoriteLeagues(updated);
         try {
-            localStorage.setItem('sharpsim_favorite_leagues', JSON.stringify(updated));
+            localStorage.setItem('statloq_favorite_leagues', JSON.stringify(updated));
         } catch (err) { }
 
         toast({

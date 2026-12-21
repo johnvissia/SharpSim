@@ -9,7 +9,7 @@ export function FooterDisclaimer() {
       <div className="max-w-[1400px] mx-auto space-y-5">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-800/60 pb-5">
           <div className="flex items-center gap-2">
-            <span className="text-white font-bold tracking-tight text-sm">SharpSim</span>
+            <span className="text-white font-bold tracking-tight text-sm">StatLoq</span>
             <span className="text-slate-600">|</span>
             <span className="text-slate-400 font-medium text-xs">Quantitative Sports Analytics & Simulation Engine</span>
           </div>
@@ -33,7 +33,7 @@ export function FooterDisclaimer() {
               Educational & Strategy Simulation Platform
             </p>
             <p>
-              SharpSim is an analytics and betting simulation platform intended strictly for educational, research, and entertainment purposes. SharpSim is not a licensed sportsbook, does not accept deposits or bets, and does not facilitate real money gaming. Virtual coins possess zero cash or monetary value and cannot be redeemed, transferred, or exchanged for currency.
+              StatLoq is an analytics and betting simulation platform intended strictly for educational, research, and entertainment purposes. StatLoq is not a licensed sportsbook, does not accept deposits or bets, and does not facilitate real money gaming. Virtual coins possess zero cash or monetary value and cannot be redeemed, transferred, or exchanged for currency.
             </p>
           </div>
 
@@ -49,7 +49,7 @@ export function FooterDisclaimer() {
         </div>
 
         <div className="text-[10px] text-slate-400 text-center pt-2">
-          &copy; {new Date().getFullYear()} SharpSim. All rights reserved.
+          &copy; {new Date().getFullYear()} StatLoq. All rights reserved.
         </div>
       </div>
     </footer>

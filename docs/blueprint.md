@@ -1,4 +1,4 @@
-# **App Name**: SharpSim: SportsEdge Trainer
+# **App Name**: StatLoq: SportsEdge Trainer
 
 ## Core Features:
 

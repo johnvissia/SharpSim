@@ -3,8 +3,8 @@ import Link from 'next/link';
 import { ArrowLeft, Shield } from 'lucide-react';
 
 export const metadata: Metadata = {
-  title: 'Terms of Service | SharpSim',
-  description: 'Terms of Service and user agreement for SharpSim.',
+  title: 'Terms of Service | StatLoq',
+  description: 'Terms of Service and user agreement for StatLoq.',
 };
 
 export default function TermsPage() {
@@ -31,17 +31,17 @@ export default function TermsPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">1. Acceptance of Terms</h2>
           <p>
-            By creating an account, browsing, or using SharpSim (&quot;Service&quot;, &quot;we&quot;, &quot;us&quot;), you agree to be bound by these Terms of Service. If you do not agree to these terms, please discontinue using the platform immediately.
+            By creating an account, browsing, or using StatLoq (&quot;Service&quot;, &quot;we&quot;, &quot;us&quot;), you agree to be bound by these Terms of Service. If you do not agree to these terms, please discontinue using the platform immediately.
           </p>
         </section>
 
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">2. Simulation &amp; Educational Purpose Only (No Real Money Gambling)</h2>
           <p>
-            SharpSim is an analytics, sports modeling, and betting simulation platform designed exclusively for educational, strategy testing, and entertainment purposes.
+            StatLoq is an analytics, sports modeling, and betting simulation platform designed exclusively for educational, strategy testing, and entertainment purposes.
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-slate-400">
-            <li>SharpSim is <strong>not</strong> a licensed sportsbook, casino, or gambling operator.</li>
+            <li>StatLoq is <strong>not</strong> a licensed sportsbook, casino, or gambling operator.</li>
             <li>We do not accept, broker, or process real money wagers or deposits.</li>
             <li>All balances, coins, tokens, and rewards within free play are purely virtual simulation markers.</li>
             <li>Virtual coins have <strong>no cash value</strong> and cannot be redeemed, transferred, or exchanged for fiat currency or prizes.</li>
@@ -52,7 +52,7 @@ export default function TermsPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">3. Eligibility &amp; Age Restriction</h2>
           <p>
-            You must be at least 18 years of age (or the legal age of majority in your jurisdiction) to access or register on SharpSim. By using this service, you represent and warrant that you meet this requirement.
+            You must be at least 18 years of age (or the legal age of majority in your jurisdiction) to access or register on StatLoq. By using this service, you represent and warrant that you meet this requirement.
           </p>
         </section>
 
@@ -73,7 +73,7 @@ export default function TermsPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">6. No Financial or Betting Advice &amp; Limitation of Liability</h2>
           <p>
-            Statistical models, historical trends, power ratings, and AI coach projections provided on SharpSim do not constitute financial, investment, or legal advice. Sports outcomes inherently involve variance and risk. SharpSim is not responsible for any financial decisions, losses, or damages resulting from the use of data provided on the platform.
+            Statistical models, historical trends, power ratings, and AI coach projections provided on StatLoq do not constitute financial, investment, or legal advice. Sports outcomes inherently involve variance and risk. StatLoq is not responsible for any financial decisions, losses, or damages resulting from the use of data provided on the platform.
           </p>
         </section>
 

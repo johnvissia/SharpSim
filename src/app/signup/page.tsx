@@ -57,7 +57,7 @@ export default function SignUpPage() {
         if (result?.user) {
           toast({
             title: 'Account Ready',
-            description: `Welcome to SharpSim, ${result.user.displayName || 'Sharp User'}!`,
+            description: `Welcome to StatLoq, ${result.user.displayName || 'Sharp User'}!`,
           });
           router.replace('/dashboard');
         }
@@ -101,7 +101,7 @@ export default function SignUpPage() {
       }
       toast({
         title: 'Account Created',
-        description: 'Welcome to SharpSim! Your profile is ready.',
+        description: 'Welcome to StatLoq! Your profile is ready.',
       });
       router.push('/dashboard');
     } catch (error: any) {
@@ -150,7 +150,7 @@ export default function SignUpPage() {
       await signInWithPopup(auth, provider);
       toast({
         title: 'Account Created',
-        description: 'Welcome to SharpSim! Your profile is ready.',
+        description: 'Welcome to StatLoq! Your profile is ready.',
       });
       router.push('/dashboard');
     } catch (error: any) {
@@ -199,7 +199,7 @@ export default function SignUpPage() {
             Sign Up
           </CardTitle>
           <CardDescription className="text-slate-400">
-            Create a new SharpSim account to simulate, test strategies, and track your bets.
+            Create a new StatLoq account to simulate, test strategies, and track your bets.
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -22,11 +22,23 @@ import { Loader, Activity, Star } from 'lucide-react';
 import { GameDetailModal } from '@/components/dashboard/GameDetailModal';
 import { useRouter } from 'next/navigation';
 
-const CLIENT_CACHE_TTL_MS = 180_000; // 3 minutes
+const CLIENT_CACHE_TTL_MS = 15 * 60_000; // 15 minutes (matches server cache)
+const DASHBOARD_SLATE_STORAGE_KEY = 'statloq_dashboard_slate_v1';
+const LOCKED_LINES_STORAGE_KEY = 'statloq_locked_game_lines_v1';
+const USER_META_STORAGE_KEY = 'statloq_user_meta_v1';
+const LOCKED_LINE_MAX_AGE_MS = 72 * 60 * 60 * 1000; // keep locked lines 72h
 
 interface ClientDashboardCache {
   games: Game[];
   fetchedAt: number;
+}
+
+interface StoredLockedLine {
+  odds?: Game['odds'];
+  allOdds?: Game['allOdds'];
+  oddsApiId?: string;
+  startTime: string;
+  lockedAt: number;
 }
 
 interface ClientUserMetaCache {
@@ -41,6 +53,133 @@ let clientDashboardCache: ClientDashboardCache | null = null;
 let clientDashboardInFlight: Promise<Game[]> | null = null;
 let clientUserMetaCache: ClientUserMetaCache | null = null;
 
+function readLockedLinesStore(): Record<string, StoredLockedLine> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCKED_LINES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, StoredLockedLine>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const now = Date.now();
+    const clean: Record<string, StoredLockedLine> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const startMs = new Date(v?.startTime || 0).getTime();
+      if (v && (!Number.isFinite(startMs) || now - startMs <= LOCKED_LINE_MAX_AGE_MS)) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function getGameLineKey(g: Game): string {
+  const home = (g.homeTeam?.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const away = (g.awayTeam?.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const day = (g.startTime || '').slice(0, 10);
+  return `${g.sport}:${away}:${home}:${day}`;
+}
+
+/**
+ * Lock discovered lines in localStorage so once a game's line is known,
+ * reloads keep that exact line instead of re-fetching or overwriting it.
+ */
+function mergeAndLockGameLines(incoming: Game[]): Game[] {
+  const store = readLockedLinesStore();
+  let dirty = false;
+  const now = Date.now();
+
+  const merged = incoming.map(game => {
+    const key = getGameLineKey(game);
+    const locked = store[key] || (game.id ? store[`id:${game.id}`] : undefined);
+    if (locked && (locked.odds || (locked.allOdds && locked.allOdds.length > 0))) {
+      return {
+        ...game,
+        odds: locked.odds || game.odds,
+        allOdds: locked.allOdds && locked.allOdds.length > 0 ? locked.allOdds : game.allOdds,
+        oddsApiId: locked.oddsApiId || game.oddsApiId,
+      };
+    }
+
+    if (game.odds || (game.allOdds && game.allOdds.length > 0)) {
+      const entry: StoredLockedLine = {
+        odds: game.odds,
+        allOdds: game.allOdds,
+        oddsApiId: game.oddsApiId,
+        startTime: game.startTime,
+        lockedAt: now,
+      };
+      store[key] = entry;
+      if (game.id) store[`id:${game.id}`] = entry;
+      dirty = true;
+    }
+    return game;
+  });
+
+  if (dirty && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(LOCKED_LINES_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return merged;
+}
+
+function readPersistedDashboardCache(): ClientDashboardCache | null {
+  if (clientDashboardCache) return clientDashboardCache;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_SLATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ClientDashboardCache>;
+    if (!Array.isArray(parsed?.games) || typeof parsed?.fetchedAt !== 'number') return null;
+    const games = mergeAndLockGameLines(parsed.games);
+    clientDashboardCache = { games, fetchedAt: parsed.fetchedAt };
+    return clientDashboardCache;
+  } catch {
+    return null;
+  }
+}
+
+function persistDashboardCache(cache: ClientDashboardCache): void {
+  clientDashboardCache = cache;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DASHBOARD_SLATE_STORAGE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readPersistedUserMeta(uid: string): ClientUserMetaCache | null {
+  if (clientUserMetaCache && clientUserMetaCache.uid === uid) return clientUserMetaCache;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(USER_META_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ClientUserMetaCache;
+    if (parsed?.uid === uid && typeof parsed.fetchedAt === 'number') {
+      clientUserMetaCache = parsed;
+      return parsed;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function persistUserMeta(meta: ClientUserMetaCache): void {
+  clientUserMetaCache = meta;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(USER_META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore
+  }
+}
+
 async function fetchDashboardGamesCached(): Promise<Game[]> {
   if (clientDashboardInFlight) return clientDashboardInFlight;
 
@@ -48,11 +187,12 @@ async function fetchDashboardGamesCached(): Promise<Game[]> {
     .then(async res => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      const games: Game[] = Array.isArray(data?.games) ? data.games : [];
-      clientDashboardCache = {
+      const rawGames: Game[] = Array.isArray(data?.games) ? data.games : [];
+      const games = mergeAndLockGameLines(rawGames);
+      persistDashboardCache({
         games,
         fetchedAt: Date.now(),
-      };
+      });
       return games;
     })
     .finally(() => {
@@ -133,7 +273,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('sharpsim_favorite_leagues');
+      const saved = localStorage.getItem('statloq_favorite_leagues');
       if (saved) {
         setLocalFavoriteLeagues(JSON.parse(saved));
       }
@@ -142,21 +282,22 @@ export default function DashboardPage() {
     }
   }, []);
 
-  // Load shared dashboard slate from single cached /api/dashboard route (0 direct Firestore reads, 0 writes)
+  // Load shared dashboard slate from localStorage first (instant render + locked lines),
+  // only calling /api/dashboard once the 15-minute client cache expires.
   useEffect(() => {
     let cancelled = false;
     const now = Date.now();
-    const isFresh =
-      clientDashboardCache && now - clientDashboardCache.fetchedAt < CLIENT_CACHE_TTL_MS;
+    const persisted = readPersistedDashboardCache();
+    const isFresh = persisted && now - persisted.fetchedAt < CLIENT_CACHE_TTL_MS;
 
-    if (clientDashboardCache) {
-      setMergedGames(clientDashboardCache.games);
+    if (persisted) {
+      setMergedGames(persisted.games);
       setIsLoadingGames(false);
     }
 
     if (isFresh) return;
 
-    if (!clientDashboardCache) {
+    if (!persisted) {
       setIsLoadingGames(true);
     }
 
@@ -180,20 +321,19 @@ export default function DashboardPage() {
     };
   }, []);
 
-  // Load lightweight user-specific metadata separately (non-blocking, strict .limit(10) on pending bets, no onSnapshot)
+  // Load lightweight user-specific metadata separately (cached 15m in localStorage, strict .limit(10) on pending bets, no onSnapshot)
   useEffect(() => {
     if (!user || !firestore) return;
 
     const now = Date.now();
-    if (
-      clientUserMetaCache &&
-      clientUserMetaCache.uid === user.uid &&
-      now - clientUserMetaCache.fetchedAt < CLIENT_CACHE_TTL_MS
-    ) {
-      setFavoriteTeams(clientUserMetaCache.favoriteTeams);
-      setProfileFavoriteLeagues(clientUserMetaCache.favoriteLeagues);
-      setActiveBetGameIdsArray(clientUserMetaCache.activeBetGameIds);
-      return;
+    const cachedMeta = readPersistedUserMeta(user.uid);
+    if (cachedMeta) {
+      setFavoriteTeams(cachedMeta.favoriteTeams);
+      setProfileFavoriteLeagues(cachedMeta.favoriteLeagues);
+      setActiveBetGameIdsArray(cachedMeta.activeBetGameIds);
+      if (now - cachedMeta.fetchedAt < CLIENT_CACHE_TTL_MS) {
+        return;
+      }
     }
 
     let cancelled = false;
@@ -218,13 +358,13 @@ export default function DashboardPage() {
       const favLeagues = profile?.favoriteLeagues || [];
       const betGameIds = extractActiveBetGameIds(pendingBets);
 
-      clientUserMetaCache = {
+      persistUserMeta({
         uid: user.uid,
         favoriteTeams: favTeams,
         favoriteLeagues: favLeagues,
         activeBetGameIds: betGameIds,
         fetchedAt: Date.now(),
-      };
+      });
 
       setFavoriteTeams(favTeams);
       setProfileFavoriteLeagues(favLeagues);
@@ -265,7 +405,7 @@ export default function DashboardPage() {
     }
 
     try {
-      localStorage.setItem('sharpsim_favorite_leagues', JSON.stringify(updated));
+      localStorage.setItem('statloq_favorite_leagues', JSON.stringify(updated));
     } catch {
       // Ignore storage errors
     }

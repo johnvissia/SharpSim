@@ -47,7 +47,7 @@ class MatchupHandicapResult:
     handicapped_home_points: float
     handicapped_away_points: float
     projected_margin: float      # Positive = Home favorite margin (e.g. +3.5)
-    projected_spread: float      # SharpSim convention: Negative = Home favorite (e.g. -3.5)
+    projected_spread: float      # StatLoq convention: Negative = Home favorite (e.g. -3.5)
     projected_total: float       # Handicapped game total
     pace_plays_total: float
 
@@ -170,7 +170,7 @@ class NFLHandicapper:
         away_final_pts = max(9.0, away_pts_with_hca)
 
         projected_margin = home_final_pts - away_final_pts
-        # SharpSim convention: Negative spread means Home Favorite (e.g. -3.5)
+        # StatLoq convention: Negative spread means Home Favorite (e.g. -3.5)
         projected_spread = -projected_margin
         projected_total = home_final_pts + away_final_pts
 

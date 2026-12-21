@@ -1,5 +1,5 @@
 /**
- * Production Security Rules for SharpSim
+ * Production Security Rules for StatLoq
  *
  * Core Principles:
  * 1. Public Sports Data: Read-only for all public visitors. Writes restricted strictly to Admins / Backend Pipelines.
@@ -90,6 +90,11 @@ service cloud.firestore {
     }
 
     match /completed_player_stats/{statId} {
+      allow get, list: if true;
+      allow write: if isAdmin();
+    }
+
+    match /snapshots/{snapshotId} {
       allow get, list: if true;
       allow write: if isAdmin();
     }

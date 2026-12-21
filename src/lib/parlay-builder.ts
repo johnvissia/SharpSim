@@ -78,6 +78,7 @@ export interface ParlayMatchResult {
   candidateCount: number;
   distinctGameCount: number;
   singleGameMode: boolean;
+  autoRelaxedSameGame: boolean;
 }
 
 export function decimalToAmerican(decimalOdd: number): number {
@@ -571,6 +572,19 @@ function computeExtremeMultipliers(
   };
 }
 
+export function getQualifyingCandidates(
+  candidates: ParlayCandidate[],
+  hitRateFilter: HitRateFilter,
+  selectedGames: string[],
+  selectedMarket: MarketFilter
+): ParlayCandidate[] {
+  return getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket)
+    .sort((a, b) => {
+      if (b.hitRateScore !== a.hitRateScore) return b.hitRateScore - a.hitRateScore;
+      return a.decimalOdds - b.decimalOdds;
+    });
+}
+
 export function matchTrendParlay({
   candidates,
   targetMultiplier,
@@ -581,6 +595,7 @@ export function matchTrendParlay({
   lockedLegs = [],
   excludeIds,
   preferRandomness = false,
+  allowSameGame = false,
 }: {
   candidates: ParlayCandidate[];
   targetMultiplier: number;
@@ -591,13 +606,19 @@ export function matchTrendParlay({
   lockedLegs?: ParlayCandidate[];
   excludeIds?: Set<string>;
   preferRandomness?: boolean;
+  allowSameGame?: boolean;
 }): ParlayMatchResult {
-  const singleGameMode = selectedGames.length === 1;
   const safeTarget = Math.max(1.1, Number.isFinite(targetMultiplier) ? targetMultiplier : 2);
   const clampedLocked = lockedLegs.slice(0, legCount);
 
   const pool = getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket);
   const distinctGames = new Set(pool.map(c => c.gameId));
+  const autoRelaxedSameGame =
+    !allowSameGame &&
+    selectedGames.length !== 1 &&
+    distinctGames.size > 0 &&
+    distinctGames.size < legCount;
+  const singleGameMode = allowSameGame || selectedGames.length === 1 || autoRelaxedSameGame;
   const outcome = searchBestCombination({
     pool,
     lockedLegs: clampedLocked,
@@ -704,6 +725,7 @@ export function matchTrendParlay({
     candidateCount: pool.length,
     distinctGameCount: distinctGames.size,
     singleGameMode,
+    autoRelaxedSameGame,
   };
 }
 
@@ -719,6 +741,7 @@ export function swapSingleLeg({
   selectedGames,
   selectedMarket,
   recentlySeenIds,
+  allowSameGame = false,
 }: {
   candidates: ParlayCandidate[];
   currentLegs: ParlayCandidate[];
@@ -728,13 +751,18 @@ export function swapSingleLeg({
   selectedGames: string[];
   selectedMarket: MarketFilter;
   recentlySeenIds?: Set<string>;
+  allowSameGame?: boolean;
 }): ParlayCandidate | null {
   const legToSwap = currentLegs[legIndex];
   if (!legToSwap) return null;
 
   const otherLegs = currentLegs.filter((_, idx) => idx !== legIndex);
-  const singleGameMode = selectedGames.length === 1;
   const pool = getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket);
+  const distinctGames = new Set(pool.map(c => c.gameId));
+  const singleGameMode =
+    allowSameGame ||
+    selectedGames.length === 1 ||
+    (distinctGames.size > 0 && distinctGames.size < currentLegs.length);
 
   const otherDecimal = otherLegs.reduce((acc, l) => acc * l.decimalOdds, 1);
   const idealDecimal = Math.max(1.05, targetMultiplier / Math.max(1, otherDecimal));
