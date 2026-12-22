@@ -6,7 +6,7 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const CACHE_CONTROL_HEADER = `public, s-maxage=${DASHBOARD_TTL_SECONDS}, stale-while-revalidate=300`;
+const CACHE_CONTROL_HEADER = `public, max-age=60, s-maxage=300, stale-while-revalidate=120`;
 
 export async function GET() {
   try {

@@ -607,6 +607,8 @@ async function phase4PublishSnapshots(token) {
     } catch (e) {
       console.warn('  ⚠️ /api/publish-snapshots call failed; falling back to REST snapshots:', e.message);
     }
+  } else {
+    console.warn('  ⚠️ PROD_URL and/or CRON_SECRET not set — snapshots/dashboard will NOT be rebuilt by REST fallback, and Firestore rules restrict snapshot writes to Admin SDK.');
   }
 
   // Standalone REST publish for model_predictions

@@ -284,7 +284,7 @@ export function GameCard({
               <OddsButton
                 onClick={(e) => handleBetSelection(e, team.name, mlOdds!, 'moneyline')}
                 isSelected={isPickInSlip('moneyline', team.name)}
-                disabled={mlOdds === undefined}
+                disabled={mlOdds === undefined || mlOdds === 0}
               >
                 <span className="font-mono font-semibold tabular-nums">
                   {formatOdds(mlOdds)}
@@ -298,7 +298,7 @@ export function GameCard({
                 onClick={(e) => handleBetSelection(e, spreadPickStr, spreadOdds!, 'spread')}
                 isSelected={isPickInSlip('spread', spreadPickStr)}
                 isModelPick={isSpreadModelPick}
-                disabled={spreadOdds === undefined}
+                disabled={spreadOdds === undefined || spreadOdds === 0}
               >
                 <span
                   className={`font-mono font-semibold tabular-nums ${
@@ -318,7 +318,7 @@ export function GameCard({
               <OddsButton
                 onClick={(e) => handleBetSelection(e, totalPickStr, totalOdds!, 'total')}
                 isSelected={isPickInSlip('total', totalPickStr)}
-                disabled={totalOdds === undefined}
+                disabled={totalOdds === undefined || totalOdds === 0}
               >
                 <span className="font-mono font-semibold tabular-nums">
                   {totalType === 'Over' ? 'O' : 'U'} {totalPoints}

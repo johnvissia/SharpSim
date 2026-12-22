@@ -97,6 +97,7 @@ const LOGO_SPORTS = [
 ];
 
 const LIVE_SCORE_TTL_MS = 60_000; // 60s refresh for live/in-progress games (0 Firestore reads!)
+const STALE_OVERLAY_TTL_MS = 5 * 60_000; // 5m refresh for missing pregame odds / stale statuses (0 Firestore reads!)
 const LIVE_SCORE_CACHE_KEY = '__statloqLiveEspnScores__';
 
 interface LiveScorePatch {
@@ -104,6 +105,137 @@ interface LiveScorePatch {
   statusDetail?: string;
   statusState?: Game['statusState'];
   completed: boolean;
+  odds?: Game['odds'];
+  allOdds?: SportsbookOdds[];
+}
+
+function parseAmericanOddsValue(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toUpperCase();
+    if (!trimmed) return 0;
+    if (trimmed === 'EVEN' || trimmed === 'EV' || trimmed === 'PK') return 100;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+function parseLineNumber(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toUpperCase();
+    if (!trimmed) return null;
+    if (trimmed === 'PK' || trimmed === 'EVEN' || trimmed === 'EV') return 0;
+    const stripped = trimmed.replace(/^[OU]\s*/, '');
+    const n = parseFloat(stripped);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function hasCompleteMoneyline(odds?: Game['odds']): boolean {
+  return Boolean(odds && (odds.moneyline?.home !== 0 || odds.moneyline?.away !== 0));
+}
+
+function parseEspnOdds(
+  comp: any,
+  home: any,
+  away: any
+): { odds: Game['odds']; allOdds: SportsbookOdds[] } | null {
+  const rawOdds = Array.isArray(comp?.odds) ? comp.odds[0] : null;
+  if (!rawOdds) return null;
+
+  const homeAbbr = String(home?.team?.abbreviation || '').toUpperCase();
+  const awayAbbr = String(away?.team?.abbreviation || '').toUpperCase();
+
+  // Spread points: prefer ESPN's structured pointSpread, then details, then legacy rawOdds.spread
+  let homeSpreadPts: number | null =
+    parseLineNumber(rawOdds.pointSpread?.home?.close?.line) ??
+    parseLineNumber(rawOdds.pointSpread?.home?.open?.line);
+  if (homeSpreadPts === null) {
+    const awayPts =
+      parseLineNumber(rawOdds.pointSpread?.away?.close?.line) ??
+      parseLineNumber(rawOdds.pointSpread?.away?.open?.line);
+    if (awayPts !== null) homeSpreadPts = -awayPts;
+  }
+  if (homeSpreadPts === null && typeof rawOdds.details === 'string' && rawOdds.details.trim()) {
+    const dMatch = rawOdds.details.trim().match(/^([A-Za-z0-9]+)\s+([-+]?\d+(?:\.\d+)?)$/);
+    if (dMatch) {
+      const favAbbr = dMatch[1].toUpperCase();
+      const val = parseFloat(dMatch[2]);
+      if (favAbbr === homeAbbr) homeSpreadPts = val;
+      else if (favAbbr === awayAbbr) homeSpreadPts = -val;
+    } else if (/even|pk/i.test(rawOdds.details)) {
+      homeSpreadPts = 0;
+    }
+  }
+  if (homeSpreadPts === null && typeof rawOdds.spread === 'number' && Number.isFinite(rawOdds.spread)) {
+    homeSpreadPts = rawOdds.spread;
+  }
+
+  // Total points: prefer structured total.{over,under}.close.line, then legacy rawOdds.overUnder
+  const totalPts =
+    parseLineNumber(rawOdds.total?.over?.close?.line) ??
+    parseLineNumber(rawOdds.total?.under?.close?.line) ??
+    (typeof rawOdds.overUnder === 'number' && Number.isFinite(rawOdds.overUnder) ? rawOdds.overUnder : null) ??
+    parseLineNumber(rawOdds.total?.over?.open?.line);
+
+  // Moneyline: prefer ESPN's nested moneyline.{home,away,draw}.close.odds, then legacy *TeamOdds.moneyLine
+  const mlHome =
+    parseAmericanOddsValue(rawOdds.moneyline?.home?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.homeTeamOdds?.moneyLine) ||
+    parseAmericanOddsValue(rawOdds.moneyline?.home?.open?.odds);
+  const mlAway =
+    parseAmericanOddsValue(rawOdds.moneyline?.away?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.awayTeamOdds?.moneyLine) ||
+    parseAmericanOddsValue(rawOdds.moneyline?.away?.open?.odds);
+  const mlDraw =
+    parseAmericanOddsValue(rawOdds.moneyline?.draw?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.drawOdds?.moneyLine) ||
+    parseAmericanOddsValue(rawOdds.moneyline?.draw?.open?.odds);
+
+  const hasMoneyline = mlHome !== 0 || mlAway !== 0;
+  if (homeSpreadPts === null && totalPts === null && !hasMoneyline) {
+    return null;
+  }
+
+  const homeSpreadJuice =
+    parseAmericanOddsValue(rawOdds.pointSpread?.home?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.homeTeamOdds?.spreadOdds) ||
+    parseAmericanOddsValue(rawOdds.pointSpread?.home?.open?.odds) ||
+    -110;
+  const awaySpreadJuice =
+    parseAmericanOddsValue(rawOdds.pointSpread?.away?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.awayTeamOdds?.spreadOdds) ||
+    parseAmericanOddsValue(rawOdds.pointSpread?.away?.open?.odds) ||
+    -110;
+  const overJuice =
+    parseAmericanOddsValue(rawOdds.total?.over?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.overOdds) ||
+    parseAmericanOddsValue(rawOdds.total?.over?.open?.odds) ||
+    -110;
+  const underJuice =
+    parseAmericanOddsValue(rawOdds.total?.under?.close?.odds) ||
+    parseAmericanOddsValue(rawOdds.underOdds) ||
+    parseAmericanOddsValue(rawOdds.total?.under?.open?.odds) ||
+    -110;
+
+  const parsedOdds: NonNullable<Game['odds']> = {
+    moneyline: { home: mlHome, away: mlAway, draw: mlDraw },
+    spread: { points: homeSpreadPts ?? 0, home: homeSpreadJuice, away: awaySpreadJuice },
+    total: { points: totalPts ?? 0, over: overJuice, under: underJuice },
+  };
+
+  return {
+    odds: parsedOdds,
+    allOdds: [
+      {
+        sportsbook: String(rawOdds.provider?.name || rawOdds.provider?.displayName || 'Consensus'),
+        odds: parsedOdds,
+      },
+    ],
+  };
 }
 
 function getLiveScoreCache(): Map<string, { expiresAt: number; byId: Map<string, LiveScorePatch> }> {
@@ -113,73 +245,101 @@ function getLiveScoreCache(): Map<string, { expiresAt: number; byId: Map<string,
   return (globalThis as any)[LIVE_SCORE_CACHE_KEY];
 }
 
-function hasActiveLiveWindow(games: Game[], now = Date.now()): boolean {
-  return games.some(g => {
-    if (g.completed || g.statusState === 'post') return false;
-    const startMs = new Date(g.startTime || '').getTime();
-    if (!Number.isFinite(startMs)) return false;
-    return startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
-  });
+function getEtDateStrFromMs(ms: number): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ms));
+  const year = parts.find(p => p.type === 'year')?.value || '';
+  const month = parts.find(p => p.type === 'month')?.value || '';
+  const day = parts.find(p => p.type === 'day')?.value || '';
+  return `${year}${month}${day}`;
 }
 
 /**
- * Overlay live scores, clock/status, and final state from free ESPN scoreboards
+ * Overlay live scores, stale final statuses, and newly posted ESPN odds
  * on top of the cached `snapshots/dashboard` payload.
- * Makes ZERO Firestore reads and only queries sports with an active game window.
+ * Makes ZERO Firestore reads and only queries sports/dates that need updates.
  */
 async function overlayLiveEspnScores(payload: DashboardPayload): Promise<DashboardPayload> {
   const now = Date.now();
-  const activeSports = new Set<SportName>();
+  const sportNeeds = new Map<SportName, { hasLive: boolean; dates: Set<string> }>();
+
   for (const g of payload.games) {
     if (g.completed || g.statusState === 'post') continue;
     const startMs = new Date(g.startTime || '').getTime();
-    if (Number.isFinite(startMs) && startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000) {
-      activeSports.add(g.sport);
+    if (!Number.isFinite(startMs)) continue;
+
+    const isLiveWindow = startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
+    const isStaleUnfinished = now - startMs > 4.5 * 60 * 60_000 && now - startMs <= 48 * 60 * 60_000;
+    const isMissingOdds = !g.odds || !hasCompleteMoneyline(g.odds);
+
+    if (isLiveWindow || isStaleUnfinished || isMissingOdds) {
+      let entry = sportNeeds.get(g.sport);
+      if (!entry) {
+        entry = { hasLive: false, dates: new Set() };
+        sportNeeds.set(g.sport, entry);
+      }
+      if (isLiveWindow) entry.hasLive = true;
+      entry.dates.add(getEtDateStrFromMs(startMs));
     }
   }
-  if (activeSports.size === 0) return payload;
+  if (sportNeeds.size === 0) return payload;
 
   const cache = getLiveScoreCache();
   const mergedPatches = new Map<string, LiveScorePatch>();
 
   await Promise.allSettled(
-    Array.from(activeSports).map(async sport => {
+    Array.from(sportNeeds.entries()).map(async ([sport, need]) => {
       const src = ESPN_SOURCES.find(s => s.sport === sport);
       if (!src) return;
 
-      const cached = cache.get(sport);
-      if (cached && cached.expiresAt > now) {
-        for (const [id, patch] of cached.byId.entries()) mergedPatches.set(id, patch);
-        return;
-      }
+      // Query at most the 2 closest dates per sport (e.g. yesterday for stale finals + today for live/odds)
+      const datesToFetch = Array.from(need.dates).sort().slice(-2);
+      const ttl = need.hasLive ? LIVE_SCORE_TTL_MS : STALE_OVERLAY_TTL_MS;
 
-      try {
-        const res = await fetch(`${src.url}?limit=100`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        const byId = new Map<string, LiveScorePatch>();
-        for (const ev of data?.events || []) {
-          const comp = ev?.competitions?.[0];
-          if (!comp) continue;
-          const home = comp.competitors?.find((c: any) => c.homeAway === 'home');
-          const away = comp.competitors?.find((c: any) => c.homeAway === 'away');
-          if (!home || !away) continue;
-          const patch: LiveScorePatch = {
-            liveScore: {
-              home: isNaN(parseInt(home.score, 10)) ? 0 : parseInt(home.score, 10),
-              away: isNaN(parseInt(away.score, 10)) ? 0 : parseInt(away.score, 10),
-            },
-            statusDetail: comp.status?.type?.detail,
-            statusState: comp.status?.type?.state,
-            completed: comp.status?.type?.completed ?? comp.status?.type?.state === 'post',
-          };
-          byId.set(String(ev.id), patch);
-          mergedPatches.set(String(ev.id), patch);
-        }
-        cache.set(sport, { expiresAt: now + LIVE_SCORE_TTL_MS, byId });
-      } catch {
-        // Non-fatal: keep snapshot state if ESPN temporarily fails
-      }
+      await Promise.allSettled(
+        datesToFetch.map(async dt => {
+          const cacheKey = `${sport}:${dt}`;
+          const cached = cache.get(cacheKey);
+          if (cached && cached.expiresAt > now) {
+            for (const [id, patch] of cached.byId.entries()) mergedPatches.set(id, patch);
+            return;
+          }
+
+          try {
+            const res = await fetch(`${src.url}?dates=${dt}&limit=100`, { cache: 'no-store' });
+            if (!res.ok) return;
+            const data = await res.json();
+            const byId = new Map<string, LiveScorePatch>();
+            for (const ev of data?.events || []) {
+              const comp = ev?.competitions?.[0];
+              if (!comp) continue;
+              const home = comp.competitors?.find((c: any) => c.homeAway === 'home');
+              const away = comp.competitors?.find((c: any) => c.homeAway === 'away');
+              if (!home || !away) continue;
+              const espnOddsParsed = parseEspnOdds(comp, home, away);
+              const patch: LiveScorePatch = {
+                liveScore: {
+                  home: isNaN(parseInt(home.score, 10)) ? 0 : parseInt(home.score, 10),
+                  away: isNaN(parseInt(away.score, 10)) ? 0 : parseInt(away.score, 10),
+                },
+                statusDetail: comp.status?.type?.detail,
+                statusState: comp.status?.type?.state,
+                completed: comp.status?.type?.completed ?? comp.status?.type?.state === 'post',
+                ...(espnOddsParsed ? { odds: espnOddsParsed.odds, allOdds: espnOddsParsed.allOdds } : {}),
+              };
+              byId.set(String(ev.id), patch);
+              mergedPatches.set(String(ev.id), patch);
+            }
+            cache.set(cacheKey, { expiresAt: now + ttl, byId });
+          } catch {
+            // Non-fatal: keep snapshot state if ESPN temporarily fails
+          }
+        })
+      );
     })
   );
 
@@ -188,7 +348,35 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
     ...payload,
     games: payload.games.map(g => {
       const patch = mergedPatches.get(g.id);
-      return patch ? { ...g, ...patch } : g;
+      if (!patch) return g;
+
+      const updated: Game = {
+        ...g,
+        liveScore: patch.liveScore,
+        statusDetail: patch.statusDetail,
+        statusState: patch.statusState,
+        completed: patch.completed,
+      };
+
+      // Only fill missing odds or incomplete moneylines — never overwrite real multi-book lines
+      if (patch.odds) {
+        if (!g.odds) {
+          updated.odds = patch.odds;
+          updated.allOdds = patch.allOdds;
+        } else if (!hasCompleteMoneyline(g.odds) && hasCompleteMoneyline(patch.odds)) {
+          updated.odds = {
+            ...g.odds,
+            moneyline: patch.odds.moneyline,
+            spread: g.odds.spread?.points ? g.odds.spread : patch.odds.spread,
+            total: g.odds.total?.points ? g.odds.total : patch.odds.total,
+          };
+          if (!g.allOdds || g.allOdds.length <= 1) {
+            updated.allOdds = patch.allOdds;
+          }
+        }
+      }
+
+      return updated;
     }),
   };
 }
@@ -320,62 +508,8 @@ async function fetchThreeDayEspnSchedule(): Promise<Game[]> {
 
       if (!homeTeam.name || !awayTeam.name) continue;
 
-      // Parse free ESPN DraftKings/consensus spread & total as fallback when Firestore daily_games is unavailable
-      const rawOdds = Array.isArray(comp.odds) ? comp.odds[0] : null;
-      let espnOdds: Game['odds'] | undefined;
-      let espnAllOdds: SportsbookOdds[] | undefined;
-
-      if (rawOdds) {
-        let homeSpreadPts: number | null = null;
-        if (typeof rawOdds.details === 'string' && rawOdds.details.trim()) {
-          const dMatch = rawOdds.details.trim().match(/^([A-Za-z0-9]+)\s+([-+]?\d+(?:\.\d+)?)$/);
-          if (dMatch) {
-            const favAbbr = dMatch[1].toUpperCase();
-            const val = parseFloat(dMatch[2]);
-            const homeAbbr = String(home.team?.abbreviation || '').toUpperCase();
-            const awayAbbr = String(away.team?.abbreviation || '').toUpperCase();
-            if (favAbbr === homeAbbr) homeSpreadPts = val;
-            else if (favAbbr === awayAbbr) homeSpreadPts = -val;
-          } else if (/even|pk/i.test(rawOdds.details)) {
-            homeSpreadPts = 0;
-          }
-        }
-        if (homeSpreadPts === null && typeof rawOdds.spread === 'number' && Number.isFinite(rawOdds.spread)) {
-          homeSpreadPts = rawOdds.spread;
-        }
-
-        const totalPts =
-          typeof rawOdds.overUnder === 'number' && Number.isFinite(rawOdds.overUnder)
-            ? rawOdds.overUnder
-            : null;
-
-        if (homeSpreadPts !== null || totalPts !== null) {
-          const parsedOdds = {
-            moneyline: {
-              home: Number(rawOdds.homeTeamOdds?.moneyLine) || 0,
-              away: Number(rawOdds.awayTeamOdds?.moneyLine) || 0,
-              draw: Number(rawOdds.drawOdds?.moneyLine) || 0,
-            },
-            spread: {
-              points: homeSpreadPts ?? 0,
-              home: Number(rawOdds.homeTeamOdds?.spreadOdds) || -110,
-              away: Number(rawOdds.awayTeamOdds?.spreadOdds) || -110,
-            },
-            total: {
-              points: totalPts ?? 0,
-              over: Number(rawOdds.overOdds) || -110,
-              under: Number(rawOdds.underOdds) || -110,
-            },
-          };
-          espnOdds = parsedOdds;
-          espnAllOdds = [
-            {
-              sportsbook: String(rawOdds.provider?.name || rawOdds.provider?.displayName || 'Consensus'),
-              odds: parsedOdds,
-            },
-          ];
-        }
-      }
+      // Parse free ESPN DraftKings/consensus moneyline, spread & total as fallback when Firestore daily_games is unavailable
+      const espnOddsParsed = parseEspnOdds(comp, home, away);
 
       const game: Game = {
         id: String(ev.id),
@@ -385,7 +519,7 @@ async function fetchThreeDayEspnSchedule(): Promise<Game[]> {
         homeTeam,
         awayTeam,
         ...(leagueContext ? { leagueContext } : {}),
-        ...(espnOdds ? { odds: espnOdds, allOdds: espnAllOdds } : {}),
+        ...(espnOddsParsed ? { odds: espnOddsParsed.odds, allOdds: espnOddsParsed.allOdds } : {}),
         liveScore: {
           home: isNaN(parseInt(home.score, 10)) ? 0 : parseInt(home.score, 10),
           away: isNaN(parseInt(away.score, 10)) ? 0 : parseInt(away.score, 10),
@@ -461,9 +595,10 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
     try {
       const snap = await readSnapshot<DashboardPayload>('dashboard');
       if (snap?.data && Array.isArray(snap.data.games) && snap.data.games.length > 0) {
-        // Seed lockedGameLines from snapshot so subsequent builds also stay locked
+        // Seed lockedGameLines only from games with real sportsbook lines (never incomplete ESPN fallbacks)
         for (const g of snap.data.games) {
           if (!g.odds && (!g.allOdds || g.allOdds.length === 0)) continue;
+          if (!g.oddsApiId && !hasCompleteMoneyline(g.odds)) continue;
           const homeName = normalizeTeamName(g.homeTeam?.name || '');
           const awayName = normalizeTeamName(g.awayTeam?.name || '');
           const dateKey = getEtDateKeyFromIso(g.startTime || '');
@@ -552,8 +687,8 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
     espnGames.some(g => LOCKED_LINE_SPORTS.has(g.sport) && !g.completed && !hasLockedLineForGame(g));
   const shouldFetchDailyGames =
     allowReads &&
-    hasMissingLine &&
-    (lockedLines.size === 0 || now - getLastDailyGamesCheck() >= MISSING_LINES_RETRY_MS);
+    (options?.forceRebuildFromCollections ||
+      (hasMissingLine && (lockedLines.size === 0 || now - getLastDailyGamesCheck() >= MISSING_LINES_RETRY_MS)));
 
   let dailyGamesRes: PromiseSettledResult<FirebaseFirestore.QuerySnapshot | null> = {
     status: 'fulfilled',
@@ -625,7 +760,15 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
       const awayName = normalizeTeamName(dg.awayTeam);
       const dateKey = getEtDateKeyFromIso(dg.commenceTime);
       const matchupKey = `${sportName}-${homeName}-${awayName}-${dateKey}`;
-      if (lockedLines.has(matchupKey)) return;
+      const existingLocked = lockedLines.get(matchupKey);
+      if (
+        existingLocked &&
+        !options?.forceRebuildFromCollections &&
+        hasCompleteMoneyline(existingLocked.odds) &&
+        (existingLocked.allOdds?.length || 0) > 1
+      ) {
+        return;
+      }
 
       const allOdds = parseDailyGameOdds(dg);
       const bestOdds =
@@ -633,6 +776,11 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
         allOdds.find(o => o.odds.total?.points !== 0) ||
         allOdds.find(o => o.odds.spread?.points !== 0) ||
         allOdds[0];
+
+      // Don't downgrade an already-locked complete line with an empty doc
+      if (existingLocked && allOdds.length === 0 && hasCompleteMoneyline(existingLocked.odds)) {
+        return;
+      }
 
       lockedLines.set(matchupKey, {
         id: dg.id,
@@ -835,9 +983,17 @@ export async function getCachedDashboardData(): Promise<DashboardPayload> {
 }
 
 export async function publishDashboardSnapshot() {
+  getLockedLinesMap().clear();
+  setLastDailyGamesCheck(0);
+  getLiveScoreCache().clear();
   const payload = await computeDashboardPayload({ forceRebuildFromCollections: true });
   const result = await writeSnapshot('dashboard', payload, payload.games.length);
   memoryCache = { expiresAt: Date.now() + MEMORY_TTL_MS, payload };
+  try {
+    revalidateTag(DASHBOARD_CACHE_TAG);
+  } catch {
+    // No-op outside request context
+  }
   return result;
 }
 

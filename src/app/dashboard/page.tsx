@@ -18,19 +18,36 @@ import {
 } from 'firebase/firestore';
 import type { Game, UserBet, UserProfile } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Loader, Activity, Star } from 'lucide-react';
+import { Loader, Activity, Star, RefreshCw } from 'lucide-react';
 import { GameDetailModal } from '@/components/dashboard/GameDetailModal';
 import { useRouter } from 'next/navigation';
 
-const CLIENT_CACHE_TTL_MS = 15 * 60_000; // 15 minutes (matches server cache)
-const DASHBOARD_SLATE_STORAGE_KEY = 'statloq_dashboard_slate_v1';
-const LOCKED_LINES_STORAGE_KEY = 'statloq_locked_game_lines_v1';
+const CLIENT_CACHE_TTL_MS = 5 * 60_000; // 5 minutes (server snapshot read is cached & 1 read)
+const DASHBOARD_SLATE_STORAGE_KEY = 'statloq_dashboard_slate_v2';
+const LOCKED_LINES_STORAGE_KEY = 'statloq_locked_game_lines_v2';
+const LEGACY_STORAGE_KEYS = ['statloq_dashboard_slate_v1', 'statloq_locked_game_lines_v1'];
 const USER_META_STORAGE_KEY = 'statloq_user_meta_v1';
 const LOCKED_LINE_MAX_AGE_MS = 72 * 60 * 60 * 1000; // keep locked lines 72h
 
 interface ClientDashboardCache {
   games: Game[];
   fetchedAt: number;
+  serverCachedAt?: string;
+}
+
+function clearLegacyDashboardStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    for (const key of LEGACY_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function hasCompleteMoneyline(odds?: Game['odds']): boolean {
+  return Boolean(odds && (odds.moneyline?.home !== 0 || odds.moneyline?.away !== 0));
 }
 
 interface StoredLockedLine {
@@ -64,7 +81,11 @@ function readLockedLinesStore(): Record<string, StoredLockedLine> {
     const clean: Record<string, StoredLockedLine> = {};
     for (const [k, v] of Object.entries(parsed)) {
       const startMs = new Date(v?.startTime || 0).getTime();
-      if (v && (!Number.isFinite(startMs) || now - startMs <= LOCKED_LINE_MAX_AGE_MS)) {
+      if (
+        v &&
+        hasCompleteMoneyline(v.odds) &&
+        (!Number.isFinite(startMs) || now - startMs <= LOCKED_LINE_MAX_AGE_MS)
+      ) {
         clean[k] = v;
       }
     }
@@ -93,7 +114,19 @@ function mergeAndLockGameLines(incoming: Game[]): Game[] {
   const merged = incoming.map(game => {
     const key = getGameLineKey(game);
     const locked = store[key] || (game.id ? store[`id:${game.id}`] : undefined);
-    if (locked && (locked.odds || (locked.allOdds && locked.allOdds.length > 0))) {
+    const incomingComplete = hasCompleteMoneyline(game.odds);
+    const incomingBooks = game.allOdds?.length || 0;
+    const lockedBooks = locked?.allOdds?.length || 0;
+
+    // Prefer incoming server odds whenever it upgrades completeness, sportsbook count, or oddsApiId
+    const incomingIsBetter =
+      incomingComplete &&
+      (!locked ||
+        !hasCompleteMoneyline(locked.odds) ||
+        incomingBooks > lockedBooks ||
+        (Boolean(game.oddsApiId) && !locked.oddsApiId));
+
+    if (locked && hasCompleteMoneyline(locked.odds) && !incomingIsBetter) {
       return {
         ...game,
         odds: locked.odds || game.odds,
@@ -102,7 +135,8 @@ function mergeAndLockGameLines(incoming: Game[]): Game[] {
       };
     }
 
-    if (game.odds || (game.allOdds && game.allOdds.length > 0)) {
+    // Only lock complete lines (with non-zero moneyline) so broken fallback stubs never stick
+    if (incomingComplete) {
       const entry: StoredLockedLine = {
         odds: game.odds,
         allOdds: game.allOdds,
@@ -128,6 +162,7 @@ function mergeAndLockGameLines(incoming: Game[]): Game[] {
 }
 
 function readPersistedDashboardCache(): ClientDashboardCache | null {
+  clearLegacyDashboardStorage();
   if (clientDashboardCache) return clientDashboardCache;
   if (typeof window === 'undefined') return null;
   try {
@@ -136,7 +171,7 @@ function readPersistedDashboardCache(): ClientDashboardCache | null {
     const parsed = JSON.parse(raw) as Partial<ClientDashboardCache>;
     if (!Array.isArray(parsed?.games) || typeof parsed?.fetchedAt !== 'number') return null;
     const games = mergeAndLockGameLines(parsed.games);
-    clientDashboardCache = { games, fetchedAt: parsed.fetchedAt };
+    clientDashboardCache = { games, fetchedAt: parsed.fetchedAt, serverCachedAt: parsed.serverCachedAt };
     return clientDashboardCache;
   } catch {
     return null;
@@ -180,26 +215,49 @@ function persistUserMeta(meta: ClientUserMetaCache): void {
   }
 }
 
-async function fetchDashboardGamesCached(): Promise<Game[]> {
-  if (clientDashboardInFlight) return clientDashboardInFlight;
+async function fetchDashboardGamesCached(): Promise<ClientDashboardCache> {
+  if (clientDashboardInFlight) return clientDashboardInFlight.then(games => ({
+    games,
+    fetchedAt: clientDashboardCache?.fetchedAt || Date.now(),
+    serverCachedAt: clientDashboardCache?.serverCachedAt,
+  }));
 
-  clientDashboardInFlight = fetch('/api/dashboard')
+  const req = fetch('/api/dashboard', { cache: 'no-store' })
     .then(async res => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const rawGames: Game[] = Array.isArray(data?.games) ? data.games : [];
       const games = mergeAndLockGameLines(rawGames);
-      persistDashboardCache({
+      const cache: ClientDashboardCache = {
         games,
         fetchedAt: Date.now(),
-      });
+        serverCachedAt: typeof data?.cachedAt === 'string' ? data.cachedAt : undefined,
+      };
+      persistDashboardCache(cache);
       return games;
     })
     .finally(() => {
       clientDashboardInFlight = null;
     });
+  clientDashboardInFlight = req;
+  const games = await req;
+  return {
+    games,
+    fetchedAt: clientDashboardCache?.fetchedAt || Date.now(),
+    serverCachedAt: clientDashboardCache?.serverCachedAt,
+  };
+}
 
-  return clientDashboardInFlight;
+function formatRelativeAge(iso?: string): string {
+  if (!iso) return '';
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return '';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
 }
 
 function extractActiveBetGameIds(bets: UserBet[]): string[] {
@@ -232,6 +290,10 @@ export default function DashboardPage() {
   // Seed directly from module-level client memory cache for instant repeat navigation
   const [mergedGames, setMergedGames] = useState<Game[]>(() => clientDashboardCache?.games || []);
   const [isLoadingGames, setIsLoadingGames] = useState<boolean>(() => !clientDashboardCache);
+  const [isRefreshingGames, setIsRefreshingGames] = useState<boolean>(false);
+  const [serverCachedAt, setServerCachedAt] = useState<string | undefined>(
+    () => clientDashboardCache?.serverCachedAt
+  );
 
   const [favoriteTeams, setFavoriteTeams] = useState<string[]>(() => clientUserMetaCache?.favoriteTeams || []);
   const [profileFavoriteLeagues, setProfileFavoriteLeagues] = useState<string[]>(
@@ -301,6 +363,7 @@ export default function DashboardPage() {
 
     if (persisted) {
       setMergedGames(persisted.games);
+      setServerCachedAt(persisted.serverCachedAt);
       setIsLoadingGames(false);
     }
 
@@ -311,9 +374,10 @@ export default function DashboardPage() {
     }
 
     fetchDashboardGamesCached()
-      .then(games => {
+      .then(cache => {
         if (!cancelled) {
-          setMergedGames(games);
+          setMergedGames(cache.games);
+          setServerCachedAt(cache.serverCachedAt);
         }
       })
       .catch(() => {
@@ -329,6 +393,24 @@ export default function DashboardPage() {
       cancelled = true;
     };
   }, []);
+
+  const handleManualRefresh = () => {
+    if (isRefreshingGames) return;
+    setIsRefreshingGames(true);
+    fetchDashboardGamesCached()
+      .then(cache => {
+        setMergedGames(cache.games);
+        setServerCachedAt(cache.serverCachedAt);
+      })
+      .catch(() => {
+        toast({
+          title: 'Refresh failed',
+          description: 'Could not reload latest odds right now.',
+          variant: 'destructive',
+        });
+      })
+      .finally(() => setIsRefreshingGames(false));
+  };
 
   // Load lightweight user-specific metadata separately (cached 15m in localStorage, strict .limit(10) on pending bets, no onSnapshot)
   useEffect(() => {
@@ -614,22 +696,36 @@ export default function DashboardPage() {
             })}
           </div>
 
-          {/* Compact Inline Segmented Date Switcher */}
-          <div className="inline-flex items-center gap-0.5 bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit shrink-0">
-            {dateOptions.map(opt => (
+          {/* Compact Inline Segmented Date Switcher + Lines Freshness Indicator */}
+          <div className="flex items-center gap-2 shrink-0">
+            {serverCachedAt && (
               <button
-                key={opt.offset}
                 type="button"
-                onClick={() => setSelectedDateOffset(opt.offset)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
-                  selectedDateOffset === opt.offset
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                }`}
+                onClick={handleManualRefresh}
+                disabled={isRefreshingGames}
+                title={`Lines updated ${new Date(serverCachedAt).toLocaleString()} — click to refresh`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-800 bg-slate-900/80 text-[11px] text-slate-400 hover:text-slate-200 hover:border-slate-700 transition-colors disabled:opacity-60 whitespace-nowrap tabular-nums"
               >
-                {opt.label}
+                <RefreshCw className={`w-3 h-3 ${isRefreshingGames ? 'animate-spin' : ''}`} />
+                <span>Lines {formatRelativeAge(serverCachedAt)}</span>
               </button>
-            ))}
+            )}
+            <div className="inline-flex items-center gap-0.5 bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit shrink-0">
+              {dateOptions.map(opt => (
+                <button
+                  key={opt.offset}
+                  type="button"
+                  onClick={() => setSelectedDateOffset(opt.offset)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    selectedDateOffset === opt.offset
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

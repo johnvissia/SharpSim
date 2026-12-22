@@ -2,8 +2,8 @@ name: Master Daily Sync & Grading
 
 on:
   schedule:
-    # 21:00 UTC = 4:00 PM EST (pre-evening tip-off line refresh + snapshot publish)
-    - cron: '0 21 * * *'
+    # 14:00 UTC (9:00 AM EST) morning lines + 21:00 UTC (4:00 PM EST) pre-evening tip-off refresh & snapshot publish
+    - cron: '0 14,21 * * *'
   # Allows triggering manually anytime from the GitHub Actions tab
   workflow_dispatch:
 

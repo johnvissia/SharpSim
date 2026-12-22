@@ -88,13 +88,15 @@ export async function writeSnapshot<T = any>(
       `Snapshot '${name}' payload is ${(byteSize / 1024).toFixed(1)} KB, exceeding safe Firestore limit of ${(MAX_SNAPSHOT_BYTES / 1024).toFixed(0)} KB.`
     );
   }
-  payload.byteSize = byteSize;
+  // Round-trip through JSON to strip `undefined` properties (Firestore rejects undefined values)
+  const sanitizedPayload = JSON.parse(json) as SnapshotEnvelope<T>;
+  sanitizedPayload.byteSize = byteSize;
 
   assertFirestoreBudget({ writes: 1 }, `snapshot:write:${name}`);
-  await db.collection(SNAPSHOT_COLLECTION).doc(name).set(payload);
+  await db.collection(SNAPSHOT_COLLECTION).doc(name).set(sanitizedPayload);
   recordFirestoreUsage({ writes: 1, source: `snapshot:write:${name}` });
 
-  getSnapshotMemCache().set(name, { expiresAt: Date.now() + SNAPSHOT_MEM_TTL_MS, envelope: payload });
+  getSnapshotMemCache().set(name, { expiresAt: Date.now() + SNAPSHOT_MEM_TTL_MS, envelope: sanitizedPayload });
   return { name, count, byteSize, updatedAt };
 }
 
