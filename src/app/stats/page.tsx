@@ -210,9 +210,22 @@ export default function StatsPage() {
     const sortedPreferences = useMemo(() => {
         if (!userProfile?.preferences) return null;
         const p = userProfile.preferences;
-        const sortRecord = (record: Record<string, number> = {}) => 
-            Object.entries(record).sort((a, b) => b[1] - a[1]).slice(0, 5); // top 5
-        
+        // Recursively flatten legacy nested objects (e.g. dotted names like "J.J. McCarthy"
+        // accidentally stored as { J: { J: { " McCarthy": 1 } } }) and only keep numeric counts.
+        const flattenCounts = (record: Record<string, unknown> = {}, prefix = '', out: Record<string, number> = {}) => {
+            for (const [k, v] of Object.entries(record)) {
+                const fullKey = prefix ? `${prefix}.${k}` : k;
+                if (typeof v === 'number' && Number.isFinite(v)) {
+                    out[fullKey] = (out[fullKey] || 0) + v;
+                } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+                    flattenCounts(v as Record<string, unknown>, fullKey, out);
+                }
+            }
+            return out;
+        };
+        const sortRecord = (record: Record<string, unknown> = {}) =>
+            Object.entries(flattenCounts(record)).sort((a, b) => b[1] - a[1]).slice(0, 5); // top 5
+
         return {
             sports: sortRecord(p.sports),
             betTypes: sortRecord(p.betTypes),

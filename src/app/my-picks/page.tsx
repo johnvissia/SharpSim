@@ -11,7 +11,7 @@ import { isRealMoneyBet, canDeleteSimBet } from '@/lib/bet-utils';
 import { Ticket, ChevronLeft, ChevronRight, Loader } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { format, isSameDay, addDays, subDays } from 'date-fns';
+import { format, isSameDay, addDays, subDays, startOfDay, isBefore } from 'date-fns';
 import { BetTicket } from '@/components/bets/bet-ticket';
 import { useToast } from '@/hooks/use-toast';
 
@@ -95,53 +95,27 @@ export default function MyPicksPage() {
     return bets.filter(bet => isRealMoneyBet(bet) === isRealMoneyMode);
   }, [bets, isRealMoneyMode]);
 
+  const today = useMemo(() => startOfDay(new Date(nowMs)), [nowMs]);
+  const isAtOrAfterToday = selectedDate ? !isBefore(startOfDay(selectedDate), today) : true;
+
   const filteredBets = useMemo(() => {
     if (!selectedDate) return [];
-    
-    const isViewingToday = isSameDay(selectedDate, new Date());
 
-    let betsToShow: UserBet[];
+    // Always group bets strictly under the day they were placed (never duplicate across game days)
+    const betsToShow = modeBets.filter(bet => {
+      if (!bet.placedAt) return false;
+      const placedDate = new Date(bet.placedAt);
+      return !isNaN(placedDate.getTime()) && isSameDay(placedDate, selectedDate);
+    });
 
-    if (isViewingToday) {
-      // On today's view, show pending bets FOR TODAY'S GAMES + settled bets placed today.
-      const isGameToday = (bet: UserBet) => {
-        if (bet.betType === 'parlay' && bet.legs) {
-          // A parlay is for "today" if at least one of its legs starts today.
-          return bet.legs.some(leg => isSameDay(new Date(leg.commenceTime), selectedDate));
-        }
-        // For single bets, check the main commenceTime.
-        return bet.commenceTime ? isSameDay(new Date(bet.commenceTime), selectedDate) : false;
-      };
-
-      const pendingBetsForToday = modeBets.filter(bet => 
-        bet.status === 'pending' && isGameToday(bet)
-      );
-      
-      const settledBetsForToday = modeBets.filter(bet => 
-        bet.status !== 'pending' && isSameDay(new Date(bet.placedAt), selectedDate)
-      );
-      
-      // Combine them, ensuring no duplicates.
-      const betMap = new Map<string, UserBet>();
-      settledBetsForToday.forEach(b => betMap.set(b.id, b));
-      pendingBetsForToday.forEach(b => betMap.set(b.id, b));
-      betsToShow = Array.from(betMap.values());
-
-    } else {
-      // On a past day's view, show ONLY bets placed on that day.
-      betsToShow = modeBets.filter(bet => isSameDay(new Date(bet.placedAt), selectedDate));
-    }
-    
-    // Sort whatever list we ended up with.
+    // Sort pending bets to the top, then most recent placedAt first
     betsToShow.sort((a, b) => {
         const aIsPending = a.status === 'pending';
         const bIsPending = b.status === 'pending';
 
-        // Pending bets always go to the top
         if (aIsPending && !bIsPending) return -1;
         if (!aIsPending && bIsPending) return 1;
 
-        // Otherwise, sort by most recent placedAt time
         return new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime();
     });
 
@@ -268,7 +242,16 @@ export default function MyPicksPage() {
                   : `${dailyNet.toFixed(2)} Coins`}
             </p>
         </div>
-        <Button variant="outline" size="icon" onClick={() => setSelectedDate(addDays(selectedDate, 1))}>
+        <Button
+          variant="outline"
+          size="icon"
+          disabled={isAtOrAfterToday}
+          onClick={() => {
+            if (!isAtOrAfterToday) {
+              setSelectedDate(addDays(selectedDate, 1));
+            }
+          }}
+        >
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>

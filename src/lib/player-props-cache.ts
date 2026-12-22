@@ -66,7 +66,13 @@ function normalizePropDoc(id: string, raw: Record<string, any>): CachedPlayerPro
   };
 }
 
-let memoryCache: { expiresAt: number; payload: CachedPropsPayload } | null = null;
+const PROPS_MEM_CACHE_KEY = '__statloqPlayerPropsMemCache__';
+function getMemCache(): { expiresAt: number; payload: CachedPropsPayload } | null {
+  return (globalThis as any)[PROPS_MEM_CACHE_KEY] || null;
+}
+function setMemCache(val: { expiresAt: number; payload: CachedPropsPayload } | null): void {
+  (globalThis as any)[PROPS_MEM_CACHE_KEY] = val;
+}
 let inFlightPromise: Promise<CachedPropsPayload> | null = null;
 
 async function fetchUpcomingPropsFromFirestore(): Promise<CachedPropsPayload> {
@@ -126,8 +132,9 @@ const fetchWithNextCache = unstable_cache(
 export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload> {
   const now = Date.now();
 
-  if (memoryCache && memoryCache.expiresAt > now) {
-    return memoryCache.payload;
+  const cached = getMemCache();
+  if (cached && cached.expiresAt > now) {
+    return cached.payload;
   }
 
   if (inFlightPromise) {
@@ -137,15 +144,16 @@ export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload
   inFlightPromise = (async () => {
     try {
       const payload = await fetchWithNextCache();
-      memoryCache = {
+      setMemCache({
         expiresAt: Date.now() + MEMORY_TTL_MS,
         payload,
-      };
+      });
       return payload;
     } catch (err) {
-      if (memoryCache) {
+      const prev = getMemCache();
+      if (prev) {
         return {
-          ...memoryCache.payload,
+          ...prev.payload,
           stale: true,
         };
       }
@@ -159,7 +167,7 @@ export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload
 }
 
 export function invalidatePlayerPropsCache(): void {
-  memoryCache = null;
+  setMemCache(null);
   clearSnapshotMemoryCache('player_props');
   try {
     revalidateTag(PLAYER_PROPS_CACHE_TAG);

@@ -15,7 +15,7 @@ import { calculateParlay } from '@/lib/parlay';
 import { americanToDecimal } from '@/context/OddsFormatContext';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
-import { collection, doc, writeBatch, increment } from 'firebase/firestore';
+import { collection, doc, writeBatch, increment, FieldPath } from 'firebase/firestore';
 import type { UserBet, ParlayLeg, SportName, UserProfile } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -355,45 +355,68 @@ export function BetSlip() {
       const newBetRef = doc(betsCollectionRef);
       batch.set(newBetRef, newBet);
       
-      const userUpdate: any = {};
+      const updateArgs: Array<string | FieldPath | ReturnType<typeof increment>> = [];
       if (!isRealMoneyMode) {
-        userUpdate.balance = increment(-stakeNum);
+        updateArgs.push('balance', increment(-stakeNum));
       }
 
-      // Update preferences based on picks
+      // Accumulate preference counts safely using FieldPath so dots in names
+      // (e.g. "J.J. McCarthy", "St. Louis Blues") never create nested Firestore maps.
+      const prefCounts = new Map<string, { category: string; key: string; count: number }>();
+      const bumpPref = (category: string, rawKey?: string) => {
+        const key = (rawKey || '').trim();
+        if (!key) return;
+        const mapKey = `${category}\u0000${key}`;
+        const existing = prefCounts.get(mapKey);
+        if (existing) existing.count += 1;
+        else prefCounts.set(mapKey, { category, key, count: 1 });
+      };
+
+      const extractCleanPlayerName = (pickStr: string, marketStr?: string): string => {
+        const beforeDash = (pickStr || '').split(' - ')[0] || pickStr || '';
+        const beforeOU = beforeDash.replace(/\s+(Over|Under)\b.*$/i, '').trim();
+        if (marketStr) {
+          const escaped = marketStr.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (escaped) {
+            return beforeOU.replace(new RegExp(`\\s+${escaped}$`, 'i'), '').trim() || beforeOU;
+          }
+        }
+        return beforeOU;
+      };
+
       picks.forEach(p => {
         if (p.game.sport) {
-          userUpdate[`preferences.sports.${p.game.sport}`] = increment(1);
+          bumpPref('sports', p.game.sport);
         }
         if (p.betType) {
-          userUpdate[`preferences.betTypes.${p.betType}`] = increment(1);
+          bumpPref('betTypes', p.betType);
         }
-        
+
         if (p.betType === 'player_prop') {
-          // Extract player name from pick (e.g., "LeBron James Over 22.5 Points" -> "LeBron James")
-          const playerNameMatch = p.pick.match(/^(.*?)\s+(Over|Under)/i);
-          if (playerNameMatch && playerNameMatch[1]) {
-            userUpdate[`preferences.players.${playerNameMatch[1].trim()}`] = increment(1);
-          } else {
-             userUpdate[`preferences.players.${p.pick}`] = increment(1);
-          }
+          bumpPref('players', extractCleanPlayerName(p.pick, p.market));
         } else {
-          // Team bets
           if (p.game.homeTeam && p.pick.includes(p.game.homeTeam.name)) {
-             userUpdate[`preferences.teams.${p.game.homeTeam.name}`] = increment(1);
-             if (p.game.sport === 'NCAAM' && p.game.homeTeam.conference) {
-               userUpdate[`preferences.conferences.${p.game.homeTeam.conference}`] = increment(1);
-             }
+            bumpPref('teams', p.game.homeTeam.name);
+            if (p.game.sport === 'NCAAM' && p.game.homeTeam.conference) {
+              bumpPref('conferences', p.game.homeTeam.conference);
+            }
           } else if (p.game.awayTeam && p.pick.includes(p.game.awayTeam.name)) {
-             userUpdate[`preferences.teams.${p.game.awayTeam.name}`] = increment(1);
-             if (p.game.sport === 'NCAAM' && p.game.awayTeam.conference) {
-               userUpdate[`preferences.conferences.${p.game.awayTeam.conference}`] = increment(1);
-             }
+            bumpPref('teams', p.game.awayTeam.name);
+            if (p.game.sport === 'NCAAM' && p.game.awayTeam.conference) {
+              bumpPref('conferences', p.game.awayTeam.conference);
+            }
           }
         }
       });
 
-      batch.update(userDocRef, userUpdate);
+      for (const { category, key, count } of prefCounts.values()) {
+        updateArgs.push(new FieldPath('preferences', category, key), increment(count));
+      }
+
+      if (updateArgs.length >= 2) {
+        const [firstField, firstVal, ...rest] = updateArgs;
+        batch.update(userDocRef, firstField as string | FieldPath, firstVal, ...rest);
+      }
 
       await batch.commit();
 

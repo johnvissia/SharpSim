@@ -589,12 +589,47 @@ async function phase4PublishSnapshots(token) {
   const MAX_BYTES = 900000;
   const results = {};
 
-  // Optional: If PROD_URL + CRON_SECRET are set, trigger full server-side snapshot rebuild (includes dashboard)
+  // Optional: If PROD_URL + CRON_SECRET are set, sync player props + grade user bets + rebuild all snapshots
   const prodUrl = process.env.PROD_URL;
   const cronSecret = process.env.CRON_SECRET;
   if (prodUrl && cronSecret) {
+    const cleanBase = prodUrl.replace(/\/$/, '');
+
+    // Sync active player props (NBA, NFL, EPL) so props stay fresh twice daily
+    for (const sp of ['nba', 'nfl', 'epl']) {
+      try {
+        const pRes = await fetch(`${cleanBase}/api/sync-player-props?sport=${sp}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${cronSecret}` },
+        });
+        if (pRes.ok) {
+          const pJson = await pRes.json();
+          console.log(`  ✓ Synced ${pJson.count ?? 0} ${sp.toUpperCase()} player props across ${pJson.eventsSynced ?? 0} event(s)`);
+        } else {
+          console.warn(`  ⚠️ /api/sync-player-props?sport=${sp} returned HTTP ${pRes.status}`);
+        }
+      } catch (e) {
+        console.warn(`  ⚠️ /api/sync-player-props?sport=${sp} failed:`, e.message);
+      }
+    }
+
     try {
-      const res = await fetch(`${prodUrl.replace(/\/$/, '')}/api/publish-snapshots`, {
+      const gradeRes = await fetch(`${cleanBase}/api/cron/grade-bets`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cronSecret}` },
+      });
+      if (gradeRes.ok) {
+        const gradeJson = await gradeRes.json();
+        console.log('  ✓ Graded pending user bets via /api/cron/grade-bets:', JSON.stringify(gradeJson));
+      } else {
+        console.warn(`  ⚠️ /api/cron/grade-bets returned HTTP ${gradeRes.status}`);
+      }
+    } catch (e) {
+      console.warn('  ⚠️ /api/cron/grade-bets call failed:', e.message);
+    }
+
+    try {
+      const res = await fetch(`${cleanBase}/api/publish-snapshots`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${cronSecret}` },
       });

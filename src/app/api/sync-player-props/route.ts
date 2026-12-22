@@ -226,7 +226,9 @@ export async function POST(request: NextRequest) {
             eventsSynced++;
             if (!gameOdds.bookmakers || gameOdds.bookmakers.length === 0) continue;
 
-            // Merge markets across preferred bookmakers so EPL shots/assists (FanDuel) combine with DraftKings lines
+            // Merge ALL player markets across preferred bookmakers.
+            // Note: PropLine emits a SEPARATE market object per player and per line_type
+            // ('main' vs 'milestone' vs 'alternate'), so never dedupe purely by marketKey.
             const bkPriority = ['fanduel', 'draftkings', 'pinnacle'];
             const sortedBooks = [...gameOdds.bookmakers].sort((a: any, b: any) => {
                 const ia = bkPriority.indexOf(a.key);
@@ -234,70 +236,134 @@ export async function POST(request: NextRequest) {
                 return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
             });
 
-            const seenMarkets = new Set<string>();
-            const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
+            const mainPlayerMarketMap = new Map<string, any>();
+            const milestoneCandidateMap = new Map<string, any>();
 
             for (const bookmaker of sortedBooks) {
                 if (!bookmaker.markets || bookmaker.markets.length === 0) continue;
 
-                for (const market of bookmaker.markets) {
+                // Process 'main' markets before 'milestone' / 'alternate' within each book
+                const sortedMarkets = [...bookmaker.markets].sort((a: any, b: any) => {
+                    const rank = (m: any) => (!m?.line_type || m.line_type === 'main' ? 0 : 1);
+                    return rank(a) - rank(b);
+                });
+
+                for (const market of sortedMarkets) {
                     const marketKey = MARKET_KEY_ALIASES[market.key] || market.key;
-                    if (!market.outcomes || seenMarkets.has(marketKey)) continue;
-                    seenMarkets.add(marketKey);
+                    if (!Array.isArray(market.outcomes) || market.outcomes.length === 0) continue;
 
                     const marketDisplayName = getMarketDisplayName(marketKey, sport);
                     const isOneSided = ONE_SIDED_MARKETS.has(marketKey);
-                    const playerMap = new Map<string, any>();
+                    const isNonMainMarket = Boolean(market.line_type && market.line_type !== 'main');
 
-                    market.outcomes.forEach((outcome: any) => {
+                    // Collect outcomes scoped to this single market entry so Over/Under pairs stay together
+                    const entryPlayers = new Map<string, { main?: any; alts: any[] }>();
+
+                    for (const outcome of market.outcomes) {
                         const parsed = parseProviderPropOutcome(outcome, isOneSided);
-                        if (!parsed) return;
+                        if (!parsed) continue;
 
-                        const lineToken = String(parsed.line).replace('.', 'p');
-                        const altTag = parsed.isAlt ? `_${lineToken}_alt` : '';
-                        const playerKey = `${parsed.playerName}_${marketKey}${altTag}`;
+                        const safePlayerId = parsed.playerName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+                        if (!safePlayerId) continue;
 
-                        if (!playerMap.has(playerKey)) {
-                            playerMap.set(playerKey, {
-                                id: `${event.id}_${parsed.playerName.replace(/\s+/g, '_')}_${marketKey}${altTag}`,
+                        let bucket = entryPlayers.get(parsed.playerName);
+                        if (!bucket) {
+                            bucket = { alts: [] };
+                            entryPlayers.set(parsed.playerName, bucket);
+                        }
+
+                        if (!parsed.isAlt && !isNonMainMarket) {
+                            if (!bucket.main) {
+                                bucket.main = {
+                                    id: `${event.id}_${safePlayerId}_${marketKey}`,
+                                    gameId: String(event.id),
+                                    playerName: parsed.playerName,
+                                    playerId: safePlayerId,
+                                    matchup: `${event.away_team} @ ${event.home_team}`,
+                                    commenceTime: event.commence_time,
+                                    market: marketDisplayName,
+                                    marketKey,
+                                    sport,
+                                    isAlt: false,
+                                    line: parsed.line,
+                                    updatedAt: new Date().toISOString(),
+                                };
+                            }
+                            if (parsed.side === 'over') {
+                                bucket.main.line = parsed.line;
+                                bucket.main.overOdds = parsed.price;
+                            } else if (parsed.side === 'under') {
+                                bucket.main.line = parsed.line;
+                                bucket.main.underOdds = parsed.price;
+                            } else if (parsed.side === 'yes') {
+                                bucket.main.line = parsed.line;
+                                bucket.main.overOdds = parsed.price;
+                                bucket.main.underOdds = null;
+                            }
+                        } else if (parsed.side === 'over' || parsed.side === 'yes') {
+                            const lineToken = String(parsed.line).replace('.', 'p');
+                            bucket.alts.push({
+                                id: `${event.id}_${safePlayerId}_${marketKey}_${lineToken}_alt`,
                                 gameId: String(event.id),
                                 playerName: parsed.playerName,
-                                playerId: parsed.playerName.replace(/\s+/g, '_'),
+                                playerId: safePlayerId,
                                 matchup: `${event.away_team} @ ${event.home_team}`,
                                 commenceTime: event.commence_time,
                                 market: marketDisplayName,
-                                marketKey: marketKey,
-                                sport: sport,
-                                isAlt: parsed.isAlt,
+                                marketKey,
+                                sport,
+                                isAlt: true,
                                 line: parsed.line,
+                                overOdds: parsed.price,
+                                underOdds: null,
                                 updatedAt: new Date().toISOString(),
                             });
                         }
-
-                        const prop = playerMap.get(playerKey);
-                        if (parsed.side === 'over') {
-                            prop.line = parsed.line;
-                            prop.overOdds = parsed.price;
-                            if (parsed.isAlt && prop.underOdds === undefined) prop.underOdds = null;
-                        } else if (parsed.side === 'under') {
-                            prop.line = parsed.line;
-                            prop.underOdds = parsed.price;
-                        } else if (parsed.side === 'yes') {
-                            prop.line = parsed.line;
-                            prop.overOdds = parsed.price;
-                            prop.underOdds = null;
-                        }
-                    });
-
-                    for (const prop of playerMap.values()) {
-                        if (isOneSided || prop.isAlt) {
-                            if (prop.overOdds === undefined) continue;
-                        } else if (prop.line === undefined || prop.overOdds === undefined || prop.underOdds === undefined) {
-                            continue;
-                        }
-                        propsToSave.push({ id: prop.id, data: prop });
-                        count++;
                     }
+
+                    for (const [playerName, bucket] of entryPlayers.entries()) {
+                        const baseKey = `${playerName}\u0000${marketKey}`;
+                        if (bucket.main) {
+                            const isCompleteMain = isOneSided
+                                ? bucket.main.overOdds !== undefined
+                                : bucket.main.line !== undefined &&
+                                  bucket.main.overOdds !== undefined &&
+                                  bucket.main.underOdds !== undefined;
+                            // First book with a complete main line wins (fanduel -> draftkings -> pinnacle)
+                            if (isCompleteMain && !mainPlayerMarketMap.has(baseKey)) {
+                                mainPlayerMarketMap.set(baseKey, bucket.main);
+                            }
+                        }
+                        if (bucket.alts.length > 0 && !mainPlayerMarketMap.has(baseKey)) {
+                            const existing = milestoneCandidateMap.get(baseKey) || [];
+                            for (const alt of bucket.alts) {
+                                if (!existing.some((e: any) => e.line === alt.line)) {
+                                    existing.push(alt);
+                                }
+                            }
+                            milestoneCandidateMap.set(baseKey, existing);
+                        }
+                    }
+                }
+            }
+
+            const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
+            for (const prop of mainPlayerMarketMap.values()) {
+                propsToSave.push({ id: prop.id, data: prop });
+                count++;
+            }
+
+            // Fallback to milestone rungs ONLY for player+market pairs missing a main Over/Under line
+            // (e.g. EPL shots/assists where books only list 1+/2+ milestones), capped at 2 rungs near even odds
+            for (const [baseKey, alts] of milestoneCandidateMap.entries()) {
+                if (mainPlayerMarketMap.has(baseKey)) continue;
+                const ranked = alts
+                    .filter((a: any) => a.overOdds >= -450 && a.overOdds <= 600)
+                    .sort((a: any, b: any) => Math.abs(a.overOdds) - Math.abs(b.overOdds))
+                    .slice(0, sport === 'EPL' ? 3 : 2);
+                for (const prop of ranked) {
+                    propsToSave.push({ id: prop.id, data: prop });
+                    count++;
                 }
             }
 
