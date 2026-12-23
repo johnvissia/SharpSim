@@ -260,9 +260,16 @@ export function GameCard({
             )}
           </div>
           <div className="flex flex-col min-w-0 flex-shrink">
-            <span className={`${showScore ? 'text-xs' : 'text-sm'} font-medium text-slate-100 truncate leading-tight`}>
-              {team.name}
-            </span>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className={`${showScore ? 'text-xs' : 'text-sm'} font-medium text-slate-100 truncate leading-tight`}>
+                {team.name}
+              </span>
+              {team.record && (
+                <span className="shrink-0 text-[11px] font-medium text-slate-500 tabular-nums">
+                  {team.record}
+                </span>
+              )}
+            </div>
             {game.sport === 'MLB' && canBet && team.startingPitcher && (
               <span className="text-[11px] text-slate-500 truncate">
                 {team.startingPitcher.name} ({team.startingPitcher.era} ERA)

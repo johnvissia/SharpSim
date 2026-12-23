@@ -166,19 +166,24 @@ export function selectCleanAltMilestones<T extends { line: number; overOdds: num
 
   if (targets) {
     const results: Array<{ item: T; label: string; milestoneValue: number }> = [];
+    const usedItems = new Set<T>();
     for (const target of targets) {
       let best: T | null = null;
       let bestDist = Infinity;
       for (const item of altLines) {
-        const dist = Math.abs(item.line + 0.5 - target); // DraftKings uses x9.5 for x0+
-        const rawDist = Math.abs(item.line - target);
-        const d = Math.min(dist, rawDist);
+        if (usedItems.has(item)) continue;
+        // Only apply +0.5 shift to half-point lines (e.g. DraftKings 2.5 -> 3+, 19.5 -> 20+).
+        // Integer milestone lines (e.g. PropLine 3 -> 3+) match directly so they never double-match target+1.
+        const isHalfPoint = Math.abs(item.line - Math.floor(item.line) - 0.5) < 0.01;
+        const normalizedLine = isHalfPoint ? item.line + 0.5 : item.line;
+        const d = Math.abs(normalizedLine - target);
         if (d <= maxDelta && d < bestDist) {
           bestDist = d;
           best = item;
         }
       }
       if (best) {
+        usedItems.add(best);
         results.push({ item: best, label: `${target}+`, milestoneValue: target });
       }
     }

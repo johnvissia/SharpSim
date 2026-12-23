@@ -92,8 +92,8 @@ async function fetchUpcomingPropsFromFirestore(): Promise<CachedPropsPayload> {
   // 2. Fallback: Legacy range query on `player_props` collection
   assertFirestoreBudget({ reads: 250 }, 'player-props-cache');
   const now = Date.now();
-  // Match the 48-hour active slate (with a 2h lookback for games just started)
-  const minIso = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  // Match the 48-hour active slate (only games that have not started yet)
+  const minIso = new Date(now).toISOString();
   const maxIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
 
   const snapshot = await db

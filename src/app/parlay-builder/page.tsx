@@ -16,6 +16,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import {
   Popover,
   PopoverContent,
@@ -52,6 +53,7 @@ import { JerseyBadge, PlayerTrendPanel, TeamLogoImg } from '@/components/props/P
 import {
   type HitRateFilter,
   type MarketFilter,
+  type PropTypeFilter,
   type ParlayCandidate,
   type ParlayMatchResult,
   type ParlayFallbackAction,
@@ -59,13 +61,15 @@ import {
   LEG_COUNT_OPTIONS,
   HIT_RATE_OPTIONS,
   MARKET_FILTER_OPTIONS,
+  PROP_TYPE_OPTIONS,
   buildCandidatePool,
   getQualifyingCandidates,
   matchTrendParlay,
   swapSingleLeg,
 } from '@/lib/parlay-builder';
+import { EV_THRESHOLD_GOOD, formatEvTooltip } from '@/lib/propValue';
 
-const PARLAY_SNAPSHOT_KEY = 'statloq_parlay_builder_snapshot_v2';
+const PARLAY_SNAPSHOT_KEY = 'statloq_parlay_builder_snapshot_v3';
 const PARLAY_SNAPSHOT_TTL_MS = 60 * 60 * 1000; // 60 minutes
 
 const ACTIVE_SPORT_TO_KEY: Record<ActivePropSport, string> = {
@@ -125,9 +129,9 @@ function writeParlaySnapshot(snapshot: ParlayBuilderSnapshot): void {
 function formatCacheAge(loadedAt: number | null): string {
   if (!loadedAt) return '';
   const mins = Math.max(0, Math.floor((Date.now() - loadedAt) / 60_000));
-  if (mins < 1) return 'Cached just now';
-  if (mins === 1) return 'Cached 1m ago';
-  return `Cached ${mins}m ago`;
+  if (mins < 1) return 'Updated just now';
+  if (mins === 1) return 'Updated 1m ago';
+  return `Updated ${mins}m ago`;
 }
 
 function normalizeTeamMatch(name: string): string {
@@ -149,11 +153,12 @@ export default function ParlayBuilderPage() {
 
   // Controls state
   const [targetMultiplier, setTargetMultiplier] = useState<number>(2);
-  const [customInput, setCustomInput] = useState<string>('2');
+  const [customInput, setCustomInput] = useState<string>('');
   const [legCount, setLegCount] = useState<number>(3);
   const [hitRateFilter, setHitRateFilter] = useState<HitRateFilter>('5/5');
   const [selectedGames, setSelectedGames] = useState<string[]>([]);
   const [selectedMarket, setSelectedMarket] = useState<MarketFilter>('all');
+  const [propTypeFilter, setPropTypeFilter] = useState<PropTypeFilter>('all');
   const [allowSameGame, setAllowSameGame] = useState<boolean>(false);
   const [showQualifyingPool, setShowQualifyingPool] = useState<boolean>(false);
   const [gamesOpen, setGamesOpen] = useState(false);
@@ -197,8 +202,20 @@ export default function ParlayBuilderPage() {
   const [propsLoadError, setPropsLoadError] = useState<string | null>(null);
   const [snapshotLoadedAt, setSnapshotLoadedAt] = useState<number | null>(null);
   const [refreshingAll, setRefreshingAll] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const logsSnapshotRef = useRef<Record<string, any[]>>({});
   const rostersSnapshotRef = useRef<Record<string, PlayerMeta>>({});
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const isGameStarted = useCallback((commenceTime?: string | null, refNowMs?: number) => {
+    if (!commenceTime) return false;
+    const ms = new Date(commenceTime).getTime();
+    return !Number.isFinite(ms) || ms <= (refNowMs ?? Date.now());
+  }, []);
 
   const persistSnapshot = useCallback(
     (games: GameTile[], props: LoadedProp[], loadedAt: number) => {
@@ -230,8 +247,9 @@ export default function ParlayBuilderPage() {
           logsSnapshotRef.current = { ...cached.logs };
           rostersSnapshotRef.current = { ...cached.rosters };
           attemptedTrendKeysRef.current = new Set(cached.attemptedKeys);
-          setGameTiles(cached.games);
-          setRawCachedProps(cached.props);
+          const currentNow = Date.now();
+          setGameTiles(cached.games.filter(g => !isGameStarted(g.commenceTime, currentNow)));
+          setRawCachedProps(cached.props.filter(p => !p.commenceTime || !isGameStarted(p.commenceTime, currentNow)));
           setRosterMap(cached.rosters);
           setSnapshotLoadedAt(cached.loadedAt);
           setGamelogVersion(v => v + 1);
@@ -270,9 +288,8 @@ export default function ParlayBuilderPage() {
           throw new Error(propsData?.error || 'Could not load player props.');
         }
 
-        const nowMs = Date.now();
-        const minMs = nowMs - 2 * 60 * 60 * 1000;
-        const maxMs = nowMs + 48 * 60 * 60 * 1000;
+        const currentNow = Date.now();
+        const maxMs = currentNow + 48 * 60 * 60 * 1000;
         const seen = new Set<string>();
         const parsedGames: GameTile[] = [];
         const rawGames = Array.isArray(dashData?.games) ? dashData.games : [];
@@ -280,13 +297,14 @@ export default function ParlayBuilderPage() {
         for (const g of rawGames) {
           const sport = String(g?.sport || '').toUpperCase() as ActivePropSport;
           if (!(sport in ACTIVE_SPORT_TO_KEY)) continue;
+          if (g?.statusState === 'in' || g?.statusState === 'post' || Boolean(g?.completed)) continue;
           const homeTeam = g?.homeTeam?.name || '';
           const awayTeam = g?.awayTeam?.name || '';
           const commenceTime = g?.startTime || '';
           if (!homeTeam || !awayTeam || !commenceTime) continue;
 
           const startMs = new Date(commenceTime).getTime();
-          if (!Number.isFinite(startMs) || startMs < minMs || startMs > maxMs) continue;
+          if (!Number.isFinite(startMs) || startMs <= currentNow || startMs > maxMs) continue;
 
           const dayKey = commenceTime.slice(0, 10);
           const dedupeKey = `${sport}_${normalizePlayerName(awayTeam)}_${normalizePlayerName(homeTeam)}_${dayKey}`;
@@ -303,13 +321,60 @@ export default function ParlayBuilderPage() {
           });
         }
 
-        const parsedProps: LoadedProp[] = Array.isArray(propsData.props) ? propsData.props : [];
+        const parsedProps: LoadedProp[] = (Array.isArray(propsData.props) ? propsData.props : []).filter(
+          (p: LoadedProp) => !p?.commenceTime || !isGameStarted(p.commenceTime, currentNow)
+        );
         const loadedAt = Date.now();
 
         setGameTiles(parsedGames);
         setRawCachedProps(parsedProps);
         setSnapshotLoadedAt(loadedAt);
         persistSnapshot(parsedGames, parsedProps, loadedAt);
+
+        // Background-enrich active games with per-game alt/milestone snapshots
+        // (`snapshots/props_<gameId>`, 1 cached read each, 0 Odds API credits!)
+        const gameIdsWithProps = new Set(parsedProps.map(p => p.gameId).filter(Boolean));
+        const activeToEnrich = parsedGames.filter(g => gameIdsWithProps.has(g.id)).slice(0, 12);
+        if (activeToEnrich.length > 0) {
+          Promise.allSettled(
+            activeToEnrich.map(async g => {
+              const params = new URLSearchParams({
+                eventId: g.id,
+                sport: g.sport,
+                homeTeam: g.homeTeam,
+                awayTeam: g.awayTeam,
+                force: 'false',
+              });
+              const r = await fetch(`/api/fetch-game-props?${params.toString()}`);
+              if (!r.ok) return null;
+              const j = await r.json();
+              if (j?.source === 'game_snapshot' && Array.isArray(j.props) && j.props.length > 0) {
+                return {
+                  gameId: g.id,
+                  props: j.props.map((p: LoadedProp) => ({
+                    ...p,
+                    market: normalizeMarketKey(p.marketKey || p.market),
+                  })),
+                };
+              }
+              return null;
+            })
+          ).then(results => {
+            const enriched: Array<{ gameId: string; props: LoadedProp[] }> = [];
+            for (const res of results) {
+              if (res.status === 'fulfilled' && res.value) enriched.push(res.value);
+            }
+            if (enriched.length > 0) {
+              setExtraPropsByGame(prev => {
+                const next = new Map(prev);
+                for (const item of enriched) {
+                  next.set(item.gameId, item.props);
+                }
+                return next;
+              });
+            }
+          });
+        }
       } catch (err: any) {
         setPropsLoadError(err?.message || 'Could not load player props.');
         setRawCachedProps([]);
@@ -319,20 +384,25 @@ export default function ParlayBuilderPage() {
         setRefreshingAll(false);
       }
     },
-    [persistSnapshot]
+    [isGameStarted, persistSnapshot]
   );
 
   useEffect(() => {
     loadInitialData(false);
   }, [loadInitialData]);
 
+  const activeGameTiles = useMemo(
+    () => gameTiles.filter(g => !isGameStarted(g.commenceTime, nowMs)),
+    [gameTiles, isGameStarted, nowMs]
+  );
+
   const gamesById = useMemo(() => {
     const map = new Map<string, GameTile>();
-    for (const g of gameTiles) map.set(g.id, g);
+    for (const g of activeGameTiles) map.set(g.id, g);
     return map;
-  }, [gameTiles]);
+  }, [activeGameTiles]);
 
-  // Match cached Firestore props + any freshly fetched props to our upcoming gameTiles
+  // Match cached Firestore props + any freshly fetched props to our upcoming activeGameTiles
   const rawPropsByGame = useMemo(() => {
     const map = new Map<string, LoadedProp[]>();
 
@@ -342,7 +412,7 @@ export default function ParlayBuilderPage() {
       const pSport = (p.sport || '').toUpperCase();
       const matchupNorm = normalizeTeamMatch(p.matchup || '');
       if (!matchupNorm) return null;
-      for (const g of gameTiles) {
+      for (const g of activeGameTiles) {
         if (pSport && g.sport !== pSport) continue;
         const hNorm = normalizeTeamMatch(g.homeTeam);
         const aNorm = normalizeTeamMatch(g.awayTeam);
@@ -361,6 +431,7 @@ export default function ParlayBuilderPage() {
 
     if (rawCachedProps) {
       for (const p of rawCachedProps) {
+        if (p.commenceTime && isGameStarted(p.commenceTime, nowMs)) continue;
         const gId = matchGameId(p);
         if (!gId) continue;
         const rawKey = p.marketKey || p.market || '';
@@ -375,29 +446,33 @@ export default function ParlayBuilderPage() {
     }
 
     for (const [gId, list] of extraPropsByGame.entries()) {
-      if (list.length > 0 && !map.has(gId)) {
-        map.set(gId, list);
+      if (!gamesById.has(gId)) continue;
+      const upcomingList = list.filter(p => !p.commenceTime || !isGameStarted(p.commenceTime, nowMs));
+      // Upgrade with per-game alt ladder snapshots whenever they carry more lines than the global main cache
+      const existingLen = map.get(gId)?.length || 0;
+      if (upcomingList.length > 0 && upcomingList.length >= existingLen) {
+        map.set(gId, upcomingList);
       }
     }
 
     return map;
-  }, [rawCachedProps, extraPropsByGame, gameTiles, gamesById]);
+  }, [rawCachedProps, extraPropsByGame, activeGameTiles, gamesById, isGameStarted, nowMs]);
 
   const gamesWithPropsCount = rawPropsByGame.size;
 
   const groupedGames = useMemo(() => {
     const groups: Array<{ sport: ActivePropSport; games: GameTile[] }> = [];
     for (const league of LEAGUE_ORDER) {
-      const games = gameTiles.filter(g => g.sport === league);
+      const games = activeGameTiles.filter(g => g.sport === league);
       if (games.length > 0) groups.push({ sport: league, games });
     }
     return groups;
-  }, [gameTiles]);
+  }, [activeGameTiles]);
 
   // Determine unique players across games with props that need server-side roster + gamelog resolution
   const activeGamesWithProps = useMemo(
-    () => gameTiles.filter(g => rawPropsByGame.has(g.id)),
-    [gameTiles, rawPropsByGame]
+    () => activeGameTiles.filter(g => rawPropsByGame.has(g.id)),
+    [activeGameTiles, rawPropsByGame]
   );
 
   const uniquePlayersNeedingLogs = useMemo(() => {
@@ -478,17 +553,67 @@ export default function ParlayBuilderPage() {
           setTrendsProgress({ done: Math.min(i + chunk.length, players.length), total: players.length });
           setGamelogVersion(v => v + 1);
         }
-        // Persist completed snapshot using the FULL gameTiles list (never just activeGamesWithProps!)
+        // Persist completed snapshot using the FULL activeGameTiles list (never just activeGamesWithProps!)
         const loadedAt = snapshotLoadedAt || Date.now();
-        persistSnapshot(gameTiles.length > 0 ? gameTiles : games, rawCachedProps || [], loadedAt);
+        persistSnapshot(activeGameTiles.length > 0 ? activeGameTiles : games, rawCachedProps || [], loadedAt);
       } catch {
         // Gracefully keep any cached logs loaded so far
       } finally {
         setTrendsLoading(false);
       }
     },
-    [gameTiles, persistSnapshot, rawCachedProps, snapshotLoadedAt]
+    [activeGameTiles, persistSnapshot, rawCachedProps, snapshotLoadedAt]
   );
+
+  // Immediately drop any game/leg that starts while the Parlay Builder stays open
+  useEffect(() => {
+    setSelectedGames(prev => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter(id => {
+        const g = gameTiles.find(tile => tile.id === id);
+        return g ? !isGameStarted(g.commenceTime, nowMs) : false;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+
+    const removedIds = new Set<string>();
+    setCurrentLegs(prev => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter(leg => {
+        const started = isGameStarted(leg.commenceTime, nowMs);
+        if (started) removedIds.add(leg.id);
+        return !started;
+      });
+      if (next.length === prev.length) return prev;
+
+      if (removedIds.size > 0) {
+        setLockedIds(prevLocks => {
+          const nextLocks = new Set(prevLocks);
+          for (const id of removedIds) nextLocks.delete(id);
+          return nextLocks;
+        });
+        setExpandedLegId(prevExpanded => (prevExpanded && removedIds.has(prevExpanded) ? null : prevExpanded));
+        setMatchResult(prevResult => {
+          if (!prevResult) return prevResult;
+          if (next.length === 0) return null;
+          const combinedDec = next.reduce((acc, l) => acc * l.decimalOdds, 1);
+          const relativeError = targetMultiplier > 0 ? Math.abs(combinedDec - targetMultiplier) / targetMultiplier : 0;
+          return {
+            ...prevResult,
+            legs: next,
+            combinedDecimal: combinedDec,
+            combinedAmerican:
+              combinedDec >= 2
+                ? Math.round((combinedDec - 1) * 100)
+                : Math.round(-100 / (combinedDec - 1)),
+            relativeError,
+            withinTolerance: next.length === legCount && relativeError <= 0.15,
+          };
+        });
+      }
+      return next;
+    });
+  }, [nowMs, gameTiles, isGameStarted, legCount, targetMultiplier]);
 
   // Trigger server-side roster + trends load as soon as cached props match upcoming games
   const fetchingBatchRef = useRef(false);
@@ -538,8 +663,15 @@ export default function ParlayBuilderPage() {
   }, [rawPropsByGame, gamesById, rosterMap, gamelogVersion]);
 
   const qualifyingCandidates = useMemo(
-    () => getQualifyingCandidates(candidatePool, hitRateFilter, selectedGames, selectedMarket),
-    [candidatePool, hitRateFilter, selectedGames, selectedMarket]
+    () =>
+      getQualifyingCandidates(
+        candidatePool,
+        hitRateFilter,
+        selectedGames,
+        selectedMarket,
+        propTypeFilter
+      ),
+    [candidatePool, hitRateFilter, selectedGames, selectedMarket, propTypeFilter]
   );
 
   // Core generator
@@ -550,6 +682,7 @@ export default function ParlayBuilderPage() {
       hitRateFilter?: HitRateFilter;
       selectedGames?: string[];
       selectedMarket?: MarketFilter;
+      propTypeFilter?: PropTypeFilter;
       allowSameGame?: boolean;
       keepLocks?: boolean;
       preferRandomness?: boolean;
@@ -559,6 +692,7 @@ export default function ParlayBuilderPage() {
       const nextHit = overrides?.hitRateFilter ?? hitRateFilter;
       const nextGames = overrides?.selectedGames ?? selectedGames;
       const nextMarket = overrides?.selectedMarket ?? selectedMarket;
+      const nextPropType = overrides?.propTypeFilter ?? propTypeFilter;
       const nextAllowSameGame = overrides?.allowSameGame ?? allowSameGame;
       const keepLocks = overrides?.keepLocks ?? true;
       const preferRandomness = overrides?.preferRandomness ?? false;
@@ -575,6 +709,7 @@ export default function ParlayBuilderPage() {
         hitRateFilter: nextHit,
         selectedGames: nextGames,
         selectedMarket: nextMarket,
+        propTypeFilter: nextPropType,
         lockedLegs,
         excludeIds,
         preferRandomness,
@@ -593,6 +728,7 @@ export default function ParlayBuilderPage() {
       hitRateFilter,
       legCount,
       lockedIds,
+      propTypeFilter,
       selectedGames,
       selectedMarket,
       targetMultiplier,
@@ -609,12 +745,14 @@ export default function ParlayBuilderPage() {
 
   // Optional manual fetch for games missing from Firestore cache
   const handleLoadMissingProps = async (gamesToFetch: GameTile[]) => {
-    if (gamesToFetch.length === 0) return;
+    const currentNow = Date.now();
+    const upcomingGames = gamesToFetch.filter(g => !isGameStarted(g.commenceTime, currentNow));
+    if (upcomingGames.length === 0) return;
     setFetchingGameProps(true);
     try {
       const nextMap = new Map(extraPropsByGame);
       await Promise.allSettled(
-        gamesToFetch.slice(0, 6).map(async g => {
+        upcomingGames.slice(0, 6).map(async g => {
           const params = new URLSearchParams({
             eventId: g.id,
             sport: g.sport,
@@ -625,19 +763,22 @@ export default function ParlayBuilderPage() {
           const res = await fetch(`/api/fetch-game-props?${params.toString()}`);
           if (!res.ok) return;
           const data = await res.json();
+          if (data?.started) return;
           if (Array.isArray(data.props) && data.props.length > 0) {
             nextMap.set(
               g.id,
-              data.props.map((p: LoadedProp) => ({
-                ...p,
-                market: normalizeMarketKey(p.marketKey || p.market),
-              }))
+              data.props
+                .filter((p: LoadedProp) => !p?.commenceTime || !isGameStarted(p.commenceTime, currentNow))
+                .map((p: LoadedProp) => ({
+                  ...p,
+                  market: normalizeMarketKey(p.marketKey || p.market),
+                }))
             );
           }
         })
       );
       setExtraPropsByGame(nextMap);
-      toast({ title: 'Props Loaded', description: `Checked ${Math.min(gamesToFetch.length, 6)} matchups.` });
+      toast({ title: 'Props Loaded', description: `Checked ${Math.min(upcomingGames.length, 6)} matchups.` });
     } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Could not load game props.' });
     } finally {
@@ -647,7 +788,7 @@ export default function ParlayBuilderPage() {
 
   const handleSelectPresetMultiplier = (val: number) => {
     setTargetMultiplier(val);
-    setCustomInput(String(val));
+    setCustomInput('');
     if (candidatePool.length > 0) {
       runGenerate({ targetMultiplier: val, keepLocks: true, preferRandomness: false });
     }
@@ -663,6 +804,8 @@ export default function ParlayBuilderPage() {
       }
     }
   };
+
+  const isCustomMultiplierActive = customInput.trim() !== '';
 
   const handleSelectLegCount = (n: number) => {
     setLegCount(n);
@@ -682,6 +825,13 @@ export default function ParlayBuilderPage() {
     setSelectedMarket(val);
     if (candidatePool.length > 0) {
       runGenerate({ selectedMarket: val, keepLocks: false, preferRandomness: false });
+    }
+  };
+
+  const handleSelectPropType = (val: PropTypeFilter) => {
+    setPropTypeFilter(val);
+    if (candidatePool.length > 0) {
+      runGenerate({ propTypeFilter: val, keepLocks: false, preferRandomness: false });
     }
   };
 
@@ -720,6 +870,7 @@ export default function ParlayBuilderPage() {
       hitRateFilter,
       selectedGames,
       selectedMarket,
+      propTypeFilter,
       recentlySeenIds: history,
       allowSameGame,
     });
@@ -736,6 +887,7 @@ export default function ParlayBuilderPage() {
         hitRateFilter,
         selectedGames,
         selectedMarket,
+        propTypeFilter,
         recentlySeenIds: history,
         allowSameGame,
       });
@@ -791,9 +943,28 @@ export default function ParlayBuilderPage() {
 
   const handleAddAllToSlip = () => {
     if (currentLegs.length === 0) return;
+    const currentNow = Date.now();
+    const upcomingLegs = currentLegs.filter(leg => !isGameStarted(leg.commenceTime, currentNow));
+    if (upcomingLegs.length === 0) {
+      setCurrentLegs([]);
+      setMatchResult(null);
+      toast({
+        variant: 'destructive',
+        title: 'Games have started',
+        description: 'Player props close once a game begins.',
+      });
+      return;
+    }
+    if (upcomingLegs.length < currentLegs.length) {
+      setCurrentLegs(upcomingLegs);
+      toast({
+        title: 'Started leg removed',
+        description: `Only ${upcomingLegs.length} upcoming leg${upcomingLegs.length === 1 ? '' : 's'} were added to your slip.`,
+      });
+    }
 
     addPicks(
-      currentLegs.map(leg => ({
+      upcomingLegs.map(leg => ({
         game: {
           id: leg.gameId,
           oddsApiId: leg.gameId,
@@ -822,9 +993,10 @@ export default function ParlayBuilderPage() {
       }))
     );
 
+    const addedMult = upcomingLegs.reduce((acc, l) => acc * l.decimalOdds, 1).toFixed(2);
     toast({
       title: 'Added to Bet Slip',
-      description: `${currentLegs.length} leg${currentLegs.length === 1 ? '' : 's'} pushed to your sim slip (${combinedDecimalDisplay}x).`,
+      description: `${upcomingLegs.length} leg${upcomingLegs.length === 1 ? '' : 's'} pushed to your sim slip (${addedMult}x).`,
     });
   };
 
@@ -840,10 +1012,10 @@ export default function ParlayBuilderPage() {
   const missingPropsGames = useMemo(() => {
     const targets =
       selectedGames.length > 0
-        ? gameTiles.filter(g => selectedGames.includes(g.id))
-        : gameTiles;
+        ? activeGameTiles.filter(g => selectedGames.includes(g.id))
+        : activeGameTiles;
     return targets.filter(g => !rawPropsByGame.has(g.id));
-  }, [gameTiles, selectedGames, rawPropsByGame]);
+  }, [activeGameTiles, selectedGames, rawPropsByGame]);
 
   const combinedDecimal = useMemo(
     () => (currentLegs.length > 0 ? currentLegs.reduce((acc, l) => acc * l.decimalOdds, 1) : 1),
@@ -918,7 +1090,7 @@ export default function ParlayBuilderPage() {
                   aria-label="Target payout presets"
                 >
                   {TARGET_MULTIPLIER_PRESETS.map(preset => {
-                    const active = Math.abs(targetMultiplier - preset) < 0.001;
+                    const active = !isCustomMultiplierActive && Math.abs(targetMultiplier - preset) < 0.001;
                     return (
                       <button
                         key={preset}
@@ -942,13 +1114,20 @@ export default function ParlayBuilderPage() {
                     max="500"
                     step="0.1"
                     value={customInput}
+                    placeholder="Custom"
                     onChange={e => handleCustomMultiplierChange(e.target.value)}
                     aria-label="Custom target multiplier"
-                    className="w-full h-[34px] pl-2.5 pr-5 rounded-lg bg-[#0b0e17] border border-slate-800/90 text-xs font-mono font-semibold text-white tabular-nums focus:outline-none focus:border-indigo-500"
+                    className={`w-full h-[34px] rounded-lg border text-xs font-semibold tabular-nums placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 focus:outline-none transition-colors ${
+                      isCustomMultiplierActive
+                        ? 'pl-2.5 pr-5 font-mono bg-indigo-600/10 border-indigo-500 text-white'
+                        : 'px-2.5 bg-[#0b0e17] border-slate-800/90 text-slate-200 hover:border-slate-700 focus:border-indigo-500'
+                    }`}
                   />
-                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-500">
-                    x
-                  </span>
+                  {isCustomMultiplierActive && (
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-indigo-300">
+                      x
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -1025,149 +1204,191 @@ export default function ParlayBuilderPage() {
           </Button>
         </div>
 
-        {/* Optional Filters Row */}
-        <div className="pt-3 border-t border-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Multi-select Games Dropdown */}
-            <Popover open={gamesOpen} onOpenChange={setGamesOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors ${
-                    selectedGames.length > 0
-                      ? 'bg-indigo-600/15 border-indigo-500/70 text-white'
-                      : 'bg-[#0b0e17] border-slate-800/90 text-slate-300 hover:border-slate-700 hover:text-white'
-                  }`}
+        {/* Secondary Filters Row */}
+        <div className="pt-3 border-t border-slate-800/70 flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3 sm:gap-4">
+            {/* Game Filter */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Game
+              </div>
+              <Popover open={gamesOpen} onOpenChange={setGamesOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className={`h-[34px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors ${
+                      selectedGames.length > 0
+                        ? 'bg-indigo-600/15 border-indigo-500/70 text-white'
+                        : 'bg-[#0b0e17] border-slate-800/90 text-slate-300 hover:border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <span>{gamesButtonLabel}</span>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  className="w-80 p-0 bg-[#0f121b] border-slate-800 text-slate-200 shadow-2xl"
                 >
-                  <span>{gamesButtonLabel}</span>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="start"
-                className="w-80 p-0 bg-[#0f121b] border-slate-800 text-slate-200 shadow-2xl"
-              >
-                <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Filter Games
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {selectedGames.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedGames([]);
-                          if (candidatePool.length > 0) {
-                            runGenerate({ selectedGames: [], keepLocks: false, preferRandomness: false });
-                          }
-                        }}
-                        className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium"
-                      >
-                        All Games
-                      </button>
+                  <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Filter Games
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {selectedGames.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedGames([]);
+                            if (candidatePool.length > 0) {
+                              runGenerate({ selectedGames: [], keepLocks: false, preferRandomness: false });
+                            }
+                          }}
+                          className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium"
+                        >
+                          All Games
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60">
+                    {groupedGames.length === 0 ? (
+                      <div className="p-4 text-xs text-slate-500 text-center">
+                        No upcoming games found.
+                      </div>
+                    ) : (
+                      groupedGames.map(group => (
+                        <div key={group.sport} className="p-1.5">
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                            {group.sport}
+                          </div>
+                          {group.games.map(g => {
+                            const checked = selectedGames.includes(g.id);
+                            const hasProps = rawPropsByGame.has(g.id);
+                            return (
+                              <button
+                                key={g.id}
+                                type="button"
+                                onClick={() => toggleGameSelection(g.id)}
+                                className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors ${
+                                  checked ? 'bg-indigo-600/15 text-white' : 'hover:bg-slate-800/60 text-slate-300'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
+                                      checked
+                                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                                        : 'border-slate-700 bg-[#0b0e17]'
+                                    }`}
+                                  >
+                                    {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+                                  </span>
+                                  <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
+                                  <span className="text-xs truncate">
+                                    {getTeamAbbrev(g.awayTeam)} @ {getTeamAbbrev(g.homeTeam)}
+                                  </span>
+                                  <TeamLogoImg src={findTeamLogo(g.homeTeam, logoIndex)} name={g.homeTeam} size="xs" />
+                                </div>
+                                <span className="text-[10px] text-slate-600 shrink-0 tabular-nums">
+                                  {hasProps ? `${rawPropsByGame.get(g.id)!.length}` : '—'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))
                     )}
                   </div>
-                </div>
-                <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60">
-                  {groupedGames.length === 0 ? (
-                    <div className="p-4 text-xs text-slate-500 text-center">
-                      No upcoming games found.
-                    </div>
-                  ) : (
-                    groupedGames.map(group => (
-                      <div key={group.sport} className="p-1.5">
-                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          {group.sport}
-                        </div>
-                        {group.games.map(g => {
-                          const checked = selectedGames.includes(g.id);
-                          const hasProps = rawPropsByGame.has(g.id);
-                          return (
-                            <button
-                              key={g.id}
-                              type="button"
-                              onClick={() => toggleGameSelection(g.id)}
-                              className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors ${
-                                checked ? 'bg-indigo-600/15 text-white' : 'hover:bg-slate-800/60 text-slate-300'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
-                                    checked
-                                      ? 'bg-indigo-600 border-indigo-500 text-white'
-                                      : 'border-slate-700 bg-[#0b0e17]'
-                                  }`}
-                                >
-                                  {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
-                                </span>
-                                <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
-                                <span className="text-xs truncate">
-                                  {getTeamAbbrev(g.awayTeam)} @ {getTeamAbbrev(g.homeTeam)}
-                                </span>
-                                <TeamLogoImg src={findTeamLogo(g.homeTeam, logoIndex)} name={g.homeTeam} size="xs" />
-                              </div>
-                              <span className="text-[10px] text-slate-600 shrink-0 tabular-nums">
-                                {hasProps ? `${rawPropsByGame.get(g.id)!.length}` : '—'}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </PopoverContent>
-            </Popover>
+                </PopoverContent>
+              </Popover>
+            </div>
 
-            <div className="h-4 w-px bg-slate-800 hidden sm:block" />
+            {/* Stat Filter */}
+            <div className="space-y-1.5 min-w-0 max-w-full">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Stat
+              </div>
+              <div className="flex items-center gap-1.5 h-[34px] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {MARKET_FILTER_OPTIONS.map(opt => {
+                  const active = selectedMarket === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => handleSelectMarket(opt.value)}
+                      className={`h-[34px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-500'
+                          : 'bg-[#0b0e17] text-slate-400 border-slate-800/90 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
 
-            {/* Market Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {MARKET_FILTER_OPTIONS.map(opt => {
-                const active = selectedMarket === opt.value;
-                return (
+          <div className="flex flex-wrap items-end gap-3 sm:gap-4 shrink-0">
+            {/* Line Type Toggle: Both | O/U | Alt */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Line Type
+              </div>
+              <div
+                className="inline-flex items-center h-[34px] rounded-lg border border-slate-800/90 bg-[#0b0e17] p-0.5 shrink-0"
+                role="group"
+                aria-label="Line type"
+              >
+                {PROP_TYPE_OPTIONS.map(opt => (
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => handleSelectMarket(opt.value)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
-                      active
-                        ? 'bg-indigo-600 text-white border-indigo-500'
-                        : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                    onClick={() => handleSelectPropType(opt.value)}
+                    className={`h-full px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                      propTypeFilter === opt.value
+                        ? 'bg-indigo-600 text-white font-semibold'
+                        : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {opt.label}
                   </button>
-                );
-              })}
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2 text-[11px] text-slate-500 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !allowSameGame;
-                setAllowSameGame(next);
-                if (candidatePool.length > 0) {
-                  runGenerate({ allowSameGame: next, keepLocks: true, preferRandomness: false });
-                }
-              }}
-              className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
-                allowSameGame || selectedGames.length === 1 || matchResult?.autoRelaxedSameGame
-                  ? 'bg-indigo-600/15 border-indigo-500/60 text-indigo-300'
-                  : 'bg-[#0b0e17] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              {allowSameGame
-                ? 'Same-Game: On'
-                : selectedGames.length === 1
-                  ? 'Single-Game Allowed'
-                  : matchResult?.autoRelaxedSameGame
-                    ? 'Auto Multi-Leg / Game'
-                    : 'Allow Same-Game'}
-            </button>
+            {/* Same-Game Legs Switch */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label className="inline-flex items-center gap-2 h-[34px] cursor-pointer select-none">
+                  <Switch
+                    checked={allowSameGame || selectedGames.length === 1}
+                    disabled={selectedGames.length === 1}
+                    onCheckedChange={checked => {
+                      setAllowSameGame(checked);
+                      if (candidatePool.length > 0) {
+                        runGenerate({ allowSameGame: checked, keepLocks: true, preferRandomness: false });
+                      }
+                    }}
+                    className="scale-[0.82] origin-center data-[state=checked]:bg-indigo-600 data-[state=unchecked]:bg-slate-700"
+                    aria-label="Same-Game Legs"
+                  />
+                  <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
+                    Same-Game Legs
+                  </span>
+                </label>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                className="bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5"
+              >
+                {selectedGames.length === 1
+                  ? 'Automatically on when filtering to a single game.'
+                  : 'Allow multiple picks from the same game.'}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </div>
       </section>
@@ -1306,8 +1527,8 @@ export default function ParlayBuilderPage() {
         ) : (
           <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] overflow-hidden">
             {/* List Header */}
-            <div className="px-4 sm:px-5 py-2.5 bg-[#121622] border-b border-slate-800/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs">
+            <div className="px-4 sm:px-5 py-2.5 bg-[#121622] border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-xs flex-wrap">
                 <span className="font-semibold text-white tabular-nums">
                   {currentLegs.length}-Leg Trend Parlay
                 </span>
@@ -1320,6 +1541,11 @@ export default function ParlayBuilderPage() {
                     }`}
                   >
                     {matchResult.withinTolerance ? 'On Target' : 'Closest'}
+                  </span>
+                )}
+                {matchResult?.evRelaxedNote && (
+                  <span className="text-[11px] text-slate-400">
+                    {matchResult.evRelaxedNote}
                   </span>
                 )}
               </div>
@@ -1373,6 +1599,11 @@ export default function ParlayBuilderPage() {
                             <span className="text-sm font-medium text-indigo-300 truncate">
                               {leg.displayProp}
                             </span>
+                            {leg.isAlt && (
+                              <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25 leading-none shrink-0">
+                                ALT
+                              </span>
+                            )}
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <span
@@ -1407,12 +1638,28 @@ export default function ParlayBuilderPage() {
                         </div>
                       </div>
 
-                      {/* Right: Hit-Rate Pill | Odds | Lock | Swap */}
+                      {/* Right: EV Pill | Hit-Rate Pill | Odds | Lock | Swap */}
                       <div
                         className="flex items-center gap-2 shrink-0"
                         onClick={e => e.stopPropagation()}
                       >
-                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 whitespace-nowrap">
+                        {leg.evPercent >= EV_THRESHOLD_GOOD && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap cursor-help">
+                                +{leg.evPercent.toFixed(1)}% EV
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent
+                              side="top"
+                              className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
+                            >
+                              {formatEvTooltip(leg)}
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+
+                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10 whitespace-nowrap">
                           {hitLabel}
                         </span>
 
@@ -1465,9 +1712,24 @@ export default function ParlayBuilderPage() {
                       </div>
                     </div>
 
-                    {/* Mobile hit-rate strip when narrow */}
-                    <div className="sm:hidden px-4 pb-2.5 -mt-1 flex items-center gap-2">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                    {/* Mobile hit-rate & EV strip when narrow */}
+                    <div className="sm:hidden px-4 pb-2.5 -mt-1 flex items-center gap-2 flex-wrap">
+                      {leg.evPercent >= EV_THRESHOLD_GOOD && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap">
+                              +{leg.evPercent.toFixed(1)}% EV
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent
+                            side="top"
+                            className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
+                          >
+                            {formatEvTooltip(leg)}
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10">
                         {hitLabel}
                       </span>
                     </div>
@@ -1586,6 +1848,11 @@ export default function ParlayBuilderPage() {
                             <span className="text-xs font-medium text-indigo-300 truncate">
                               {c.displayProp}
                             </span>
+                            {c.isAlt && (
+                              <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25 leading-none shrink-0">
+                                ALT
+                              </span>
+                            )}
                             {onSlip && (
                               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
                                 On Slip
@@ -1599,7 +1866,22 @@ export default function ParlayBuilderPage() {
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 whitespace-nowrap">
+                        {c.evPercent >= EV_THRESHOLD_GOOD && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap cursor-help">
+                                +{c.evPercent.toFixed(1)}% EV
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent
+                              side="top"
+                              className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
+                            >
+                              {formatEvTooltip(c)}
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10 whitespace-nowrap">
                           {hitLabel}
                         </span>
                         <span className="min-w-[46px] text-right text-xs font-mono font-semibold tabular-nums text-indigo-400">

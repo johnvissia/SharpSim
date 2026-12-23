@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState, useEffect } from 'react';
-import { collection, query } from 'firebase/firestore';
+import { collection, query, where, orderBy, limit } from 'firebase/firestore';
 import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase';
 import { useAppMode } from '@/context/AppModeContext';
 import { Card, CardContent } from '@/components/ui/card';
@@ -11,7 +11,7 @@ import { isRealMoneyBet, canDeleteSimBet } from '@/lib/bet-utils';
 import { Ticket, ChevronLeft, ChevronRight, Loader } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { format, isSameDay, addDays, subDays, startOfDay, isBefore } from 'date-fns';
+import { format, isSameDay, addDays, subDays, startOfDay, endOfDay, isBefore } from 'date-fns';
 import { BetTicket } from '@/components/bets/bet-ticket';
 import { useToast } from '@/hooks/use-toast';
 
@@ -79,10 +79,21 @@ export default function MyPicksPage() {
     }
   }, [user, isUserLoading, router]);
 
+  // Scope Firestore listener strictly to the selected local day (avoids reading lifetime bet history)
+  const selectedDayKey = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : null;
   const betsQuery = useMemoFirebase(() => {
-    if (!user || !firestore) return null;
-    return query(collection(firestore, 'users', user.uid, 'bets'));
-  }, [user, firestore]);
+    if (!user || !firestore || !selectedDate) return null;
+    const rangeStart = startOfDay(selectedDate).toISOString();
+    const rangeEnd = endOfDay(selectedDate).toISOString();
+    return query(
+      collection(firestore, 'users', user.uid, 'bets'),
+      where('placedAt', '>=', rangeStart),
+      where('placedAt', '<=', rangeEnd),
+      orderBy('placedAt', 'desc'),
+      limit(100)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, firestore, selectedDayKey]);
 
   const { data: bets, isLoading: isLoadingBets } = useCollection<UserBet>(betsQuery);
   

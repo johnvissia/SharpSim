@@ -73,12 +73,21 @@ export default function DataPage() {
     setExpandedSport(prev => (prev === sport ? null : sport));
   };
 
+  const adminFetch = async (url: string, init: RequestInit = {}) => {
+    const idToken = user ? await user.getIdToken() : '';
+    const headers = new Headers(init.headers);
+    if (idToken) {
+      headers.set('Authorization', `Bearer ${idToken}`);
+    }
+    return fetch(url, { ...init, headers });
+  };
+
   // NFL Actions
   const handleNFL = async (type: 'rankings' | 'predictions') => {
     const key = `nfl-${type}`;
     setLoadingAction(key);
     try {
-      const res = await fetch('/api/run-nfl-engine', { method: 'POST' });
+      const res = await adminFetch('/api/run-nfl-engine', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'NFL execution failed');
 
@@ -110,7 +119,7 @@ export default function DataPage() {
     const key = `epl-${type}`;
     setLoadingAction(key);
     try {
-      const res = await fetch('/api/run-epl-engine', { method: 'POST' });
+      const res = await adminFetch('/api/run-epl-engine', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'EPL execution failed');
 
@@ -151,7 +160,7 @@ export default function DataPage() {
     const key = `ucl-${type}`;
     setLoadingAction(key);
     try {
-      const res = await fetch('/api/run-ucl-engine', { method: 'POST' });
+      const res = await adminFetch('/api/run-ucl-engine', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'UCL execution failed');
 
@@ -193,8 +202,8 @@ export default function DataPage() {
     setLoadingAction(key);
     try {
       if (type === 'rankings') {
-        await fetch('/api/sync-all-nba-teams', { method: 'POST' });
-        const res = await fetch('/api/calculate-power-ratings', { method: 'POST' });
+        await adminFetch('/api/sync-all-nba-teams', { method: 'POST' });
+        const res = await adminFetch('/api/calculate-power-ratings', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'NBA calculation failed');
 
@@ -211,7 +220,7 @@ export default function DataPage() {
         };
         setActiveResults(prev => ({ ...prev, NBA: result }));
       } else {
-        const res = await fetch('/api/run-nba-engine', { method: 'POST' });
+        const res = await adminFetch('/api/run-nba-engine', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'NBA simulation failed');
 
@@ -246,8 +255,8 @@ export default function DataPage() {
     setLoadingAction(key);
     try {
       if (type === 'rankings') {
-        await fetch('/api/sync-mlb-teams', { method: 'POST' });
-        const res = await fetch('/api/calculate-mlb-ratings', { method: 'POST' });
+        await adminFetch('/api/sync-mlb-teams', { method: 'POST' });
+        const res = await adminFetch('/api/calculate-mlb-ratings', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'MLB calculation failed');
 
@@ -264,7 +273,7 @@ export default function DataPage() {
         };
         setActiveResults(prev => ({ ...prev, MLB: result }));
       } else {
-        await fetch('/api/sync-accuracy');
+        await adminFetch('/api/sync-accuracy');
         const result: SportOperationResult = {
           sport: 'MLB',
           action: 'predictions',
@@ -291,12 +300,12 @@ export default function DataPage() {
     setLoadingAction(key);
     try {
       if (type === 'rankings') {
-        await fetch('/api/sync-ncaam-teams', {
+        await adminFetch('/api/sync-ncaam-teams', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ batch: 1 })
         });
-        const res = await fetch('/api/calculate-ncaam-ratings', { method: 'POST' });
+        const res = await adminFetch('/api/calculate-ncaam-ratings', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'NCAAM calculation failed');
 
@@ -313,7 +322,7 @@ export default function DataPage() {
         };
         setActiveResults(prev => ({ ...prev, NCAAM: result }));
       } else {
-        await fetch('/api/sync-accuracy');
+        await adminFetch('/api/sync-accuracy');
         const result: SportOperationResult = {
           sport: 'NCAAM',
           action: 'predictions',
@@ -338,7 +347,7 @@ export default function DataPage() {
   const handleGlobalSync = async () => {
     setLoadingAction('global-sync');
     try {
-      const res = await fetch('/api/sync-accuracy');
+      const res = await adminFetch('/api/sync-accuracy');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Global sync failed');
 
@@ -607,7 +616,7 @@ export default function DataPage() {
             variant="ghost"
             onClick={async () => {
               toast({ title: 'Syncing NBA Props', description: 'Fetching lines...' });
-              await fetch('/api/sync-player-props?sport=nba', { method: 'POST' });
+              await adminFetch('/api/sync-player-props?sport=nba', { method: 'POST' });
               toast({ title: 'NBA Props Synced', description: 'Ready.' });
             }}
             className="h-7 text-xs text-slate-300 hover:text-white border border-slate-800"
@@ -619,7 +628,7 @@ export default function DataPage() {
             variant="ghost"
             onClick={async () => {
               toast({ title: 'Syncing MLB Props', description: 'Fetching lines...' });
-              await fetch('/api/sync-player-props?sport=mlb', { method: 'POST' });
+              await adminFetch('/api/sync-player-props?sport=mlb', { method: 'POST' });
               toast({ title: 'MLB Props Synced', description: 'Ready.' });
             }}
             className="h-7 text-xs text-slate-300 hover:text-white border border-slate-800"

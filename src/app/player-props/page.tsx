@@ -658,6 +658,18 @@ export default function PlayerPropsPage() {
   // Load upcoming games from the cached /api/dashboard snapshot feed (NO live Firestore onSnapshot listener)
   const [gameTiles, setGameTiles] = useState<GameTile[]>([]);
   const [gamesLoading, setGamesLoading] = useState<boolean>(true);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const isGameStarted = useCallback((commenceTime?: string | null, refNowMs?: number) => {
+    if (!commenceTime) return false;
+    const ms = new Date(commenceTime).getTime();
+    return !Number.isFinite(ms) || ms <= (refNowMs ?? Date.now());
+  }, []);
 
   useEffect(() => {
     const ACTIVE_SPORT_TO_KEY: Record<ActivePropSport, string> = {
@@ -679,7 +691,8 @@ export default function PlayerPropsPage() {
           typeof parsed?.loadedAt === 'number' &&
           Date.now() - parsed.loadedAt < TTL_MS
         ) {
-          setGameTiles(parsed.tiles);
+          const currentNow = Date.now();
+          setGameTiles(parsed.tiles.filter(g => !isGameStarted(g.commenceTime, currentNow)));
           setGamesLoading(false);
           return;
         }
@@ -696,9 +709,8 @@ export default function PlayerPropsPage() {
       })
       .then(data => {
         if (cancelled) return;
-        const nowMs = Date.now();
-        const minMs = nowMs - 2 * 60 * 60 * 1000;
-        const maxMs = nowMs + 48 * 60 * 60 * 1000;
+        const currentNow = Date.now();
+        const maxMs = currentNow + 48 * 60 * 60 * 1000;
         const seen = new Set<string>();
         const out: GameTile[] = [];
         const rawGames = Array.isArray(data?.games) ? data.games : [];
@@ -706,13 +718,14 @@ export default function PlayerPropsPage() {
         for (const g of rawGames) {
           const sport = String(g?.sport || '').toUpperCase() as ActivePropSport;
           if (!(sport in ACTIVE_SPORT_TO_KEY)) continue;
+          if (g?.statusState === 'in' || g?.statusState === 'post' || Boolean(g?.completed)) continue;
           const homeTeam = g?.homeTeam?.name || '';
           const awayTeam = g?.awayTeam?.name || '';
           const commenceTime = g?.startTime || '';
           if (!homeTeam || !awayTeam || !commenceTime) continue;
 
           const startMs = new Date(commenceTime).getTime();
-          if (!Number.isFinite(startMs) || startMs < minMs || startMs > maxMs) continue;
+          if (!Number.isFinite(startMs) || startMs <= currentNow || startMs > maxMs) continue;
 
           const dayKey = commenceTime.slice(0, 10);
           const dedupeKey = `${sport}_${normalizePlayerName(awayTeam)}_${normalizePlayerName(homeTeam)}_${dayKey}`;
@@ -731,7 +744,7 @@ export default function PlayerPropsPage() {
 
         setGameTiles(out);
         try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ loadedAt: nowMs, tiles: out }));
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ loadedAt: currentNow, tiles: out }));
         } catch {
           // Ignore storage quota errors
         }
@@ -746,18 +759,37 @@ export default function PlayerPropsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isGameStarted]);
+
+  const upcomingGameTiles = useMemo(
+    () => gameTiles.filter(g => !isGameStarted(g.commenceTime, nowMs)),
+    [gameTiles, isGameStarted, nowMs]
+  );
+
+  // If the currently open game tips off while viewing it, close its props immediately
+  useEffect(() => {
+    if (!selectedGame) return;
+    if (isGameStarted(selectedGame.commenceTime, nowMs)) {
+      toast({
+        title: 'Game has started',
+        description: `${selectedGame.awayTeam} @ ${selectedGame.homeTeam} props are now closed.`,
+      });
+      setSelectedGame(null);
+      setLoadedProps([]);
+      setExpandedRowKey(null);
+    }
+  }, [selectedGame, nowMs, isGameStarted, toast]);
 
   const filteredTiles = useMemo(() => {
     const q = teamSearch.trim().toLowerCase();
-    return gameTiles.filter(g => {
+    return upcomingGameTiles.filter(g => {
       if (selectedSport !== 'ALL' && g.sport !== selectedSport) return false;
       if (q) {
         return g.homeTeam.toLowerCase().includes(q) || g.awayTeam.toLowerCase().includes(q);
       }
       return true;
     });
-  }, [gameTiles, selectedSport, teamSearch]);
+  }, [upcomingGameTiles, selectedSport, teamSearch]);
 
   const groupedLeagues = useMemo(() => {
     const groups: Array<{ sport: ActivePropSport; games: GameTile[] }> = [];
@@ -774,96 +806,42 @@ export default function PlayerPropsPage() {
   const allGroupedForSwitcher = useMemo(() => {
     const groups: Array<{ sport: ActivePropSport; games: GameTile[] }> = [];
     for (const league of LEAGUE_ORDER) {
-      const games = gameTiles.filter(g => g.sport === league);
+      const games = upcomingGameTiles.filter(g => g.sport === league);
       if (games.length > 0) {
         groups.push({ sport: league, games });
       }
     }
     return groups;
-  }, [gameTiles]);
+  }, [upcomingGameTiles]);
 
   const loadRostersForGame = useCallback(
     async (game: GameTile) => {
-      const sportPath = getEspnSportPath(game.sport);
+      const ck = `${game.sport}:${normalizeLogoKey(game.awayTeam)}:${normalizeLogoKey(game.homeTeam)}`;
+      if (ROSTER_CACHE.has(ck)) {
+        setRosterMap(ROSTER_CACHE.get(ck)!);
+        return;
+      }
       try {
-        let teams = TEAMS_CACHE.get(sportPath);
-        if (!teams) {
-          const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams?limit=100`);
-          if (res.ok) {
-            const data = await res.json();
-            const rawTeams = data.sports?.[0]?.leagues?.[0]?.teams || [];
-            teams = rawTeams
-              .map((t: any) => {
-                const name = String(t.team?.displayName || '');
-                const [primaryColor, altColor] = resolveTeamColors(
-                  name,
-                  t.team?.color ? String(t.team.color) : undefined,
-                  t.team?.alternateColor ? String(t.team.alternateColor) : undefined
-                );
-                return {
-                  id: String(t.team?.id || ''),
-                  name,
-                  abbr: String(t.team?.abbreviation || ''),
-                  color: primaryColor,
-                  altColor,
-                  logo: t.team?.logos?.[0]?.href || undefined,
-                };
-              })
-              .filter((t: EspnTeamInfo) => t.id && t.name);
-            TEAMS_CACHE.set(sportPath, teams!);
-          }
-        }
-        if (!teams) return;
-
-        const homeNorm = normalizeLogoKey(game.homeTeam);
-        const awayNorm = normalizeLogoKey(game.awayTeam);
-        const matchedTeams = teams.filter(t => {
-          const tn = normalizeLogoKey(t.name);
-          return tn.includes(homeNorm) || homeNorm.includes(tn) || tn.includes(awayNorm) || awayNorm.includes(tn);
+        // Fetch via server-side /api/parlay-trends (zero browser CORS issues, 6h server cache)
+        const res = await fetch('/api/parlay-trends', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            games: [{ id: game.id, sport: game.sport, homeTeam: game.homeTeam, awayTeam: game.awayTeam }],
+            players: [],
+          }),
         });
-
-        const merged: Record<string, PlayerMeta> = {};
-        await Promise.allSettled(
-          matchedTeams.map(async team => {
-            const ck = `${sportPath}:${team.id}`;
-            if (ROSTER_CACHE.has(ck)) {
-              Object.assign(merged, ROSTER_CACHE.get(ck)!);
-              return;
-            }
-            const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${sportPath}/teams/${team.id}/roster`);
-            if (!res.ok) return;
-            const data = await res.json();
-            const rawAthletes = data.athletes || [];
-            const flat = rawAthletes.flatMap((entry: any) => (Array.isArray(entry.items) ? entry.items : [entry]));
-            const map: Record<string, PlayerMeta> = {};
-            const teamLogo = team.logo || findTeamLogo(team.name, logoIndex);
-            for (const a of flat) {
-              if (a?.displayName) {
-                const info: PlayerMeta = {
-                  jersey: a.jersey ? String(a.jersey) : undefined,
-                  position: a.position?.abbreviation,
-                  athleteId: a.id ? String(a.id) : undefined,
-                  teamAbbr: team.abbr || undefined,
-                  teamColor: team.color || undefined,
-                  teamAltColor: team.altColor || undefined,
-                  teamLogo,
-                };
-                const fullKey = normalizePlayerName(a.displayName);
-                map[fullKey] = info;
-                const noSuffixKey = stripNameSuffix(fullKey);
-                if (noSuffixKey !== fullKey) map[noSuffixKey] = info;
-              }
-            }
-            ROSTER_CACHE.set(ck, map);
-            Object.assign(merged, map);
-          })
-        );
-        setRosterMap(merged);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.rosters && typeof data.rosters === 'object' && Object.keys(data.rosters).length > 0) {
+          ROSTER_CACHE.set(ck, data.rosters);
+          setRosterMap(data.rosters);
+        }
       } catch {
         // Non-blocking fallback
       }
     },
-    [logoIndex]
+    []
   );
 
   const findMetaForPlayer = useCallback(
@@ -889,6 +867,17 @@ export default function PlayerPropsPage() {
 
   const loadPropsForGame = useCallback(
     async (game: GameTile, forceRefresh = false) => {
+      if (isGameStarted(game.commenceTime, Date.now())) {
+        toast({
+          title: 'Game has started',
+          description: `${game.awayTeam} @ ${game.homeTeam} props are now closed.`,
+        });
+        setSelectedGame(null);
+        setLoadedProps([]);
+        setExpandedRowKey(null);
+        return;
+      }
+
       setSelectedGame(game);
       setPropsLoading(true);
       setPropsError(null);
@@ -902,7 +891,11 @@ export default function PlayerPropsPage() {
       loadRostersForGame(game);
 
       try {
-        // 1. Serve from shared 5-minute /api/player-props cache first (0 extra Firestore / Odds API cost)
+        // 1. Show main lines from the shared slate cache immediately as a fast preview,
+        //    then ALWAYS fetch /api/fetch-game-props to load the per-game snapshot
+        //    (`snapshots/props_<gameId>`) containing FULL alternate/milestone ladders.
+        let hadPreview = false;
+        let previewCount = 0;
         if (!forceRefresh) {
           const allCached = await loadCachedSlateProps();
           const hNorm = normalizeLogoKey(game.homeTeam);
@@ -910,7 +903,9 @@ export default function PlayerPropsPage() {
           const homeLast = game.homeTeam.toLowerCase().split(' ').pop() || '';
           const awayLast = game.awayTeam.toLowerCase().split(' ').pop() || '';
 
+          const currentNow = Date.now();
           const matched = allCached.filter((p: any) => {
+            if (p.commenceTime && isGameStarted(p.commenceTime, currentNow)) return false;
             if (p.sport && p.sport.toUpperCase() !== game.sport) return false;
             if (p.gameId && p.gameId === game.id) return true;
             if (p.matchup && hNorm && aNorm) {
@@ -928,13 +923,15 @@ export default function PlayerPropsPage() {
           });
 
           if (matched.length > 0) {
+            hadPreview = true;
+            previewCount = matched.length;
             setLoadedProps(matched);
             setPropsSource('cache');
-            return;
+            setPropsLoading(false);
           }
         }
 
-        // 2. Fallback to live fetch-game-props when game isn't cached yet or user clicks Refresh Lines
+        // 2. Fetch per-game snapshot (full main + curated alt ladders, 1 read, 0 Odds API cost)
         const params = new URLSearchParams({
           eventId: game.id,
           sport: game.sport,
@@ -946,12 +943,38 @@ export default function PlayerPropsPage() {
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.error || data.message || 'Failed to load player props');
+          if (!hadPreview) {
+            throw new Error(data.error || data.message || 'Failed to load player props');
+          }
+          return;
         }
 
-        const props: LoadedProp[] = Array.isArray(data.props) ? data.props : [];
-        setLoadedProps(props);
-        setPropsSource(data.source === 'cache' ? 'cache' : 'live');
+        if (data?.started) {
+          toast({
+            title: 'Game has started',
+            description: `${game.awayTeam} @ ${game.homeTeam} props are now closed.`,
+          });
+          setSelectedGame(null);
+          setLoadedProps([]);
+          setExpandedRowKey(null);
+          return;
+        }
+
+        const currentNow = Date.now();
+        const props: LoadedProp[] = (Array.isArray(data.props) ? data.props : []).filter(
+          (p: any) => !p?.commenceTime || !isGameStarted(p.commenceTime, currentNow)
+        );
+        if (props.length > 0 && (!hadPreview || data.source === 'game_snapshot' || props.length >= previewCount)) {
+          setLoadedProps(props);
+          setPropsSource(
+            data.source === 'game_snapshot' || data.source === 'cache' ? 'cache' : 'live'
+          );
+        } else if (!hadPreview) {
+          setLoadedProps(props);
+          setPropsSource(
+            data.source === 'game_snapshot' || data.source === 'cache' ? 'cache' : 'live'
+          );
+        }
         if (forceRefresh) {
           cachedSlatePropsRef.current = null;
         }
@@ -965,7 +988,7 @@ export default function PlayerPropsPage() {
         setPropsLoading(false);
       }
     },
-    [loadCachedSlateProps, loadRostersForGame, toast]
+    [isGameStarted, loadCachedSlateProps, loadRostersForGame, toast]
   );
 
   /**
@@ -987,130 +1010,17 @@ export default function PlayerPropsPage() {
     const oneSidedText = getOneSidedLabel(selectedGame.sport);
     const priority = getMarketPriority(selectedGame.sport);
 
-    const sections = Array.from(byMarket.entries()).map(([marketKey, marketProps]) => {
-      const meta = getMarketMeta(marketKey);
-      const isOneSided = isOneSidedMarket(marketKey);
+    const sections: Array<{
+      marketKey: string;
+      baseMarketKey: string;
+      baseLabel: string;
+      isAltSection: boolean;
+      meta: ReturnType<typeof getMarketMeta>;
+      isOneSided: boolean;
+      rows: GroupedPlayerRow[];
+    }> = [];
 
-      // Group all lines by player name
-      const byPlayer = new Map<string, { playerName: string; playerId: string; lines: LoadedProp[] }>();
-      for (const p of marketProps) {
-        const pKey = normalizePlayerName(p.playerName);
-        if (!byPlayer.has(pKey)) {
-          byPlayer.set(pKey, { playerName: p.playerName, playerId: p.playerId, lines: [] });
-        }
-        byPlayer.get(pKey)!.lines.push(p);
-      }
-
-      const rows: GroupedPlayerRow[] = [];
-      for (const entry of byPlayer.values()) {
-        const mainCandidates = entry.lines.filter(l => !l.isAlt);
-        const altCandidates = entry.lines.filter(l => l.isAlt);
-
-        const tiles: LadderTile[] = [];
-        let primaryLine = 0;
-        let primaryImpliedProb = 0;
-
-        if (isOneSided) {
-          // Unified Touchdowns (1+ TD | 2+ TDs | 3+ TDs) or EPL Goalscorer
-          const combinedTdLines = [...mainCandidates, ...altCandidates];
-          if (marketKey === 'anytime_td') {
-            const steps = selectCleanAltMilestones(combinedTdLines, 'anytime_td');
-            if (steps.length === 0) continue;
-            primaryLine = steps[0].item.line;
-            primaryImpliedProb = americanToImpliedProb(steps[0].item.overOdds);
-
-            steps.forEach(({ item, label, milestoneValue }) => {
-              tiles.push({
-                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}_${milestoneValue}`,
-                label,
-                odds: item.overOdds,
-                line: item.line,
-                side: 'over',
-                pickString: milestoneValue === 1 ? 'Anytime (Yes)' : `${milestoneValue}+ TDs`,
-                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}`,
-                isAlt: milestoneValue > 1,
-              });
-            });
-          } else {
-            const main = combinedTdLines.sort((a, b) => a.line - b.line)[0];
-            if (!main) continue;
-            primaryLine = main.line;
-            primaryImpliedProb = americanToImpliedProb(main.overOdds);
-            tiles.push({
-              id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_yes`,
-              label: oneSidedText,
-              odds: main.overOdds,
-              line: main.line,
-              side: 'over',
-              pickString: 'Anytime (Yes)',
-              marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
-              isAlt: false,
-            });
-          }
-        } else {
-          // Two-sided markets: show the SINGLE primary O/U pair FIRST (never fake cross-book alts!),
-          // followed by clean stepped milestone lines from actual *_alternate markets.
-          const main = mainCandidates.find(m => m.underOdds !== null && m.underOdds !== undefined) || mainCandidates[0];
-          if (main) {
-            primaryLine = main.line;
-            primaryImpliedProb = americanToImpliedProb(main.overOdds);
-            tiles.push({
-              id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_over`,
-              label: `O ${main.line}`,
-              odds: main.overOdds,
-              line: main.line,
-              side: 'over',
-              pickString: `Over ${main.line}`,
-              marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
-              isAlt: false,
-            });
-            if (main.underOdds !== null && main.underOdds !== undefined) {
-              tiles.push({
-                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}_under`,
-                label: `U ${main.line}`,
-                odds: main.underOdds,
-                line: main.line,
-                side: 'under',
-                pickString: `Under ${main.line}`,
-                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${main.line}`,
-                isAlt: false,
-              });
-            }
-          }
-
-          if (altCandidates.length > 0) {
-            const cleanedAlts = selectCleanAltMilestones(altCandidates, marketKey, selectedGame.sport);
-            if (!main && cleanedAlts.length > 0) {
-              primaryLine = cleanedAlts[0].item.line;
-              primaryImpliedProb = americanToImpliedProb(cleanedAlts[0].item.overOdds);
-            }
-            for (const { item, label } of cleanedAlts) {
-              tiles.push({
-                id: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}_alt`,
-                label,
-                odds: item.overOdds,
-                line: item.line,
-                side: 'over',
-                pickString: `Over ${item.line}`,
-                marketId: `${selectedGame.id}_${entry.playerId}_${marketKey}_${item.line}`,
-                isAlt: true,
-              });
-            }
-          }
-        }
-
-        if (tiles.length === 0) continue;
-
-        rows.push({
-          playerId: entry.playerId,
-          playerName: entry.playerName,
-          primaryLine,
-          primaryImpliedProb,
-          tiles,
-        });
-      }
-
-      // Sort most likely players at the top
+    const sortRows = (rows: GroupedPlayerRow[], isOneSided: boolean) => {
       rows.sort((a, b) => {
         if (isOneSided) {
           if (b.primaryImpliedProb !== a.primaryImpliedProb) return b.primaryImpliedProb - a.primaryImpliedProb;
@@ -1120,13 +1030,193 @@ export default function PlayerPropsPage() {
         if (b.primaryImpliedProb !== a.primaryImpliedProb) return b.primaryImpliedProb - a.primaryImpliedProb;
         return a.playerName.localeCompare(b.playerName);
       });
+    };
 
-      return { marketKey, meta, isOneSided, rows };
-    });
+    for (const [baseMarketKey, marketProps] of byMarket.entries()) {
+      const meta = getMarketMeta(baseMarketKey);
+      const isOneSided = isOneSidedMarket(baseMarketKey);
+
+      const byPlayer = new Map<string, { playerName: string; playerId: string; lines: LoadedProp[] }>();
+      for (const p of marketProps) {
+        const pKey = normalizePlayerName(p.playerName);
+        if (!byPlayer.has(pKey)) {
+          byPlayer.set(pKey, { playerName: p.playerName, playerId: p.playerId, lines: [] });
+        }
+        byPlayer.get(pKey)!.lines.push(p);
+      }
+
+      if (isOneSided) {
+        // Keep one-sided touchdown/goalscorer markets unified in one section across all sports
+        const rows: GroupedPlayerRow[] = [];
+        for (const entry of byPlayer.values()) {
+          const combinedTdLines = [...entry.lines];
+          const tiles: LadderTile[] = [];
+          let primaryLine = 0;
+          let primaryImpliedProb = 0;
+
+          if (baseMarketKey === 'anytime_td') {
+            const steps = selectCleanAltMilestones(combinedTdLines, 'anytime_td');
+            if (steps.length === 0) continue;
+            primaryLine = steps[0].item.line;
+            primaryImpliedProb = americanToImpliedProb(steps[0].item.overOdds);
+
+            steps.forEach(({ item, label, milestoneValue }) => {
+              tiles.push({
+                id: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${item.line}_${milestoneValue}`,
+                label,
+                odds: item.overOdds,
+                line: item.line,
+                side: 'over',
+                pickString: milestoneValue === 1 ? 'Anytime (Yes)' : `${milestoneValue}+ TDs`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${item.line}`,
+                isAlt: milestoneValue > 1,
+              });
+            });
+          } else {
+            const main = combinedTdLines.sort((a, b) => a.line - b.line)[0];
+            if (!main) continue;
+            primaryLine = main.line;
+            primaryImpliedProb = americanToImpliedProb(main.overOdds);
+            tiles.push({
+              id: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}_yes`,
+              label: oneSidedText,
+              odds: main.overOdds,
+              line: main.line,
+              side: 'over',
+              pickString: 'Anytime (Yes)',
+              marketId: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}`,
+              isAlt: false,
+            });
+          }
+
+          if (tiles.length === 0) continue;
+          rows.push({
+            playerId: entry.playerId,
+            playerName: entry.playerName,
+            primaryLine,
+            primaryImpliedProb,
+            tiles,
+          });
+        }
+        sortRows(rows, true);
+        if (rows.length > 0) {
+          sections.push({
+            marketKey: baseMarketKey,
+            baseMarketKey,
+            baseLabel: meta.label,
+            isAltSection: false,
+            meta,
+            isOneSided: true,
+            rows,
+          });
+        }
+      } else {
+        // Two-sided markets (NBA, NFL, EPL, etc.): split strictly into
+        // Main O/U section (`points`) and Alternate section (`points_alt`, labeled "Alt Points")
+        const mainRows: GroupedPlayerRow[] = [];
+        const altRows: GroupedPlayerRow[] = [];
+
+        for (const entry of byPlayer.values()) {
+          const mainCandidates = entry.lines.filter(l => !l.isAlt);
+          const altCandidates = entry.lines.filter(l => l.isAlt);
+
+          const main =
+            mainCandidates.find(m => m.underOdds !== null && m.underOdds !== undefined) ||
+            mainCandidates[0];
+          if (main) {
+            const tiles: LadderTile[] = [
+              {
+                id: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}_over`,
+                label: `O ${main.line}`,
+                odds: main.overOdds,
+                line: main.line,
+                side: 'over',
+                pickString: `Over ${main.line}`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}`,
+                isAlt: false,
+              },
+            ];
+            if (main.underOdds !== null && main.underOdds !== undefined) {
+              tiles.push({
+                id: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}_under`,
+                label: `U ${main.line}`,
+                odds: main.underOdds,
+                line: main.line,
+                side: 'under',
+                pickString: `Under ${main.line}`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${main.line}`,
+                isAlt: false,
+              });
+            }
+            mainRows.push({
+              playerId: entry.playerId,
+              playerName: entry.playerName,
+              primaryLine: main.line,
+              primaryImpliedProb: americanToImpliedProb(main.overOdds),
+              tiles,
+            });
+          }
+
+          if (altCandidates.length > 0) {
+            const cleanedAlts = selectCleanAltMilestones(
+              altCandidates,
+              baseMarketKey,
+              selectedGame.sport
+            );
+            if (cleanedAlts.length > 0) {
+              const altTiles: LadderTile[] = cleanedAlts.map(({ item, label }) => ({
+                id: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${item.line}_alt`,
+                label,
+                odds: item.overOdds,
+                line: item.line,
+                side: 'over',
+                pickString: label.includes('+') ? label : `Over ${item.line}`,
+                marketId: `${selectedGame.id}_${entry.playerId}_${baseMarketKey}_${item.line}`,
+                isAlt: true,
+              }));
+              altRows.push({
+                playerId: entry.playerId,
+                playerName: entry.playerName,
+                primaryLine: cleanedAlts[0].item.line,
+                primaryImpliedProb: americanToImpliedProb(cleanedAlts[0].item.overOdds),
+                tiles: altTiles,
+              });
+            }
+          }
+        }
+
+        if (mainRows.length > 0) {
+          sortRows(mainRows, false);
+          sections.push({
+            marketKey: baseMarketKey,
+            baseMarketKey,
+            baseLabel: meta.label,
+            isAltSection: false,
+            meta,
+            isOneSided: false,
+            rows: mainRows,
+          });
+        }
+        if (altRows.length > 0) {
+          sortRows(altRows, false);
+          sections.push({
+            marketKey: `${baseMarketKey}_alt`,
+            baseMarketKey,
+            baseLabel: meta.label,
+            isAltSection: true,
+            meta: { ...meta, label: `Alt ${meta.label}` },
+            isOneSided: false,
+            rows: altRows,
+          });
+        }
+      }
+    }
 
     sections.sort((a, b) => {
-      const ia = priority.indexOf(a.marketKey);
-      const ib = priority.indexOf(b.marketKey);
+      // Main market sections always come before Alt sections
+      if (a.isAltSection !== b.isAltSection) return a.isAltSection ? 1 : -1;
+      const ia = priority.indexOf(a.baseMarketKey);
+      const ib = priority.indexOf(b.baseMarketKey);
       if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
       return a.meta.label.localeCompare(b.meta.label);
     });
@@ -1154,6 +1244,16 @@ export default function PlayerPropsPage() {
 
   const handleTileClick = (row: GroupedPlayerRow, marketLabel: string, tile: LadderTile) => {
     if (!selectedGame) return;
+    if (isGameStarted(selectedGame.commenceTime, Date.now())) {
+      toast({
+        title: 'Game has started',
+        description: `${selectedGame.awayTeam} @ ${selectedGame.homeTeam} props are now closed.`,
+      });
+      setSelectedGame(null);
+      setLoadedProps([]);
+      setExpandedRowKey(null);
+      return;
+    }
     addPick({
       game: {
         id: selectedGame.id,
@@ -1292,56 +1392,70 @@ export default function PlayerPropsPage() {
         ) : (
           <div className="space-y-4">
             {/* Clean Market Filter Tabs + Search Player */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden min-w-0">
                 <button
                   type="button"
                   onClick={() => setActiveMarketFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors shrink-0 ${
                     activeMarketFilter === 'ALL'
                       ? 'bg-indigo-600 text-white border-indigo-500'
                       : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
                   }`}
                 >
-                  All Markets
+                  All
                 </button>
-                {marketSections.map(s => {
+                {marketSections.map((s, idx) => {
                   const active = activeMarketFilter === s.marketKey;
+                  const showAltDivider = s.isAltSection && idx > 0 && !marketSections[idx - 1].isAltSection;
+                  const shortLabel = s.meta.label
+                    .replace('3-Pointers', '3PT')
+                    .replace('Passing Yards', 'Pass Yds')
+                    .replace('Rushing Yards', 'Rush Yds')
+                    .replace('Receiving Yards', 'Rec Yds')
+                    .replace('Shots on Target', 'SOT')
+                    .replace('Anytime Goal Scorer', 'Goal Scorer');
                   return (
-                    <button
-                      key={s.marketKey}
-                      type="button"
-                      onClick={() => setActiveMarketFilter(s.marketKey)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors inline-flex items-center gap-1.5 shrink-0 ${
-                        active
-                          ? 'bg-indigo-600 text-white border-indigo-500'
-                          : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-                      }`}
-                    >
-                      <span>{s.meta.label}</span>
-                      <span className={`text-[10px] font-mono tabular-nums ${active ? 'text-indigo-200' : 'text-slate-600'}`}>
-                        {s.rows.length}
-                      </span>
-                    </button>
+                    <div key={s.marketKey} className="inline-flex items-center gap-1 shrink-0">
+                      {showAltDivider && (
+                        <div className="h-4 w-px bg-white/15 mx-0.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveMarketFilter(s.marketKey)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors inline-flex items-center gap-1 shrink-0 ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-500'
+                            : s.isAltSection
+                              ? 'bg-white/[0.02] text-slate-400 border-slate-800/80 hover:text-slate-200 hover:border-slate-700'
+                              : 'bg-transparent text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                        }`}
+                      >
+                        <span>{shortLabel}</span>
+                        <span className={`text-[10px] font-mono tabular-nums ${active ? 'text-indigo-200' : 'text-slate-600'}`}>
+                          {s.rows.length}
+                        </span>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
 
-              <div className="relative w-full md:w-56 shrink-0">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="relative w-full lg:w-44 shrink-0">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <Input
                   value={playerSearch}
                   onChange={e => setPlayerSearch(e.target.value)}
                   placeholder="Search player..."
-                  className="pl-8 pr-8 h-8 bg-[#0f121b] border-slate-800 text-xs rounded-lg placeholder:text-slate-500"
+                  className="pl-8 pr-7 h-7 bg-[#0f121b] border-slate-800 text-[11px] rounded-md placeholder:text-slate-500"
                 />
                 {playerSearch && (
                   <button
                     type="button"
                     onClick={() => setPlayerSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3 h-3" />
                   </button>
                 )}
               </div>
@@ -1419,7 +1533,7 @@ export default function PlayerPropsPage() {
                                   </div>
                                 </button>
 
-                                {/* Right: Scrollbar-free Horizontal Odds Strip with fade masks & hover chevrons */}
+                                {/* Right: Odds Tiles */}
                                 <HorizontalOddsStrip>
                                   {row.tiles.map(tile => {
                                     const selected = isTileSelected(tile);
@@ -1427,7 +1541,7 @@ export default function PlayerPropsPage() {
                                       <button
                                         key={tile.id}
                                         type="button"
-                                        onClick={() => handleTileClick(row, section.meta.label, tile)}
+                                        onClick={() => handleTileClick(row, section.baseLabel, tile)}
                                         className={`shrink-0 w-[92px] h-[62px] rounded-lg border flex flex-col items-center justify-center px-2 py-1.5 transition-all ${
                                           selected
                                             ? 'bg-indigo-600/20 border-indigo-500 text-white'
@@ -1457,7 +1571,7 @@ export default function PlayerPropsPage() {
                                   playerName={row.playerName}
                                   matchup={`${selectedGame.awayTeam} @ ${selectedGame.homeTeam}`}
                                   sport={selectedGame.sport}
-                                  marketKey={section.marketKey}
+                                  marketKey={section.baseMarketKey}
                                   line={row.primaryLine}
                                 />
                               )}

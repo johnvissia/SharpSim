@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  getCachedUpcomingPlayerProps,
-  PLAYER_PROPS_TTL_SECONDS,
-} from '@/lib/player-props-cache';
+import { getCachedUpcomingPlayerProps } from '@/lib/player-props-cache';
 
 export const dynamic = 'force-dynamic';
 
-const CACHE_CONTROL_HEADER = `public, s-maxage=${PLAYER_PROPS_TTL_SECONDS}, stale-while-revalidate=600`;
+const CACHE_CONTROL_HEADER = `public, s-maxage=60, stale-while-revalidate=60`;
 
 function normalizeTeam(name: string): string {
   return (name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -21,7 +18,12 @@ export async function GET(request: NextRequest) {
     const awayTeam = (searchParams.get('awayTeam') || '').toLowerCase();
 
     const payload = await getCachedUpcomingPlayerProps();
-    let props = payload.props;
+    const nowMs = Date.now();
+    let props = payload.props.filter(p => {
+      if (!p.commenceTime) return true;
+      const ms = new Date(p.commenceTime).getTime();
+      return Number.isFinite(ms) && ms > nowMs;
+    });
 
     if (sport) {
       props = props.filter(p => (p.sport || '').toUpperCase() === sport);

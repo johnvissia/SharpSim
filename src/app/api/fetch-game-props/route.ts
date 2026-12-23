@@ -7,6 +7,7 @@ import {
   getCachedUpcomingPlayerProps,
   invalidatePlayerPropsCache,
 } from '@/lib/player-props-cache';
+import { readGamePropsSnapshot } from '@/lib/snapshots';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,14 +120,41 @@ export async function GET(request: NextRequest) {
       isAuthorizedForLive = true;
     }
 
-    // 2. FAST SHARED CACHE CHECK: Serve from `snapshots/player_props` (0 Odds API cost, 0–1 Firestore reads)
+    // 2. FAST SHARED CACHE CHECK:
+    //    (a) Match gameId from eventId or global `snapshots/player_props`
+    //    (b) Prefer per-game snapshot `snapshots/props_<gameId>` (full main + curated alt ladders, 1 read!)
+    //    (c) Fall back to matching props inside `snapshots/player_props`
+    const nowMs = Date.now();
+    const hasStarted = (commenceTime?: string | null): boolean => {
+      if (!commenceTime) return false;
+      const ms = new Date(commenceTime).getTime();
+      return !Number.isFinite(ms) || ms <= nowMs;
+    };
+    const isUpcomingProp = (p: any): boolean => !hasStarted(p?.commenceTime);
+    const buildStartedResponse = () =>
+      NextResponse.json(
+        {
+          success: true,
+          started: true,
+          props: [],
+          count: 0,
+          source: 'game_started',
+          message: 'This game has already started. Player props are closed.',
+        },
+        {
+          headers: {
+            'Cache-Control': 'no-store',
+          },
+        }
+      );
+
     if (!forceRefresh) {
       try {
         const cachedPayload = await getCachedUpcomingPlayerProps();
         const cachedProps = cachedPayload.props;
         const hNorm = normalizeTeam(homeTeam);
         const aNorm = normalizeTeam(awayTeam);
-        const matched = cachedProps.filter(p => {
+        const allMatched = cachedProps.filter(p => {
           if (p.sport && p.sport.toUpperCase() !== sport) return false;
           if (eventId && p.gameId === eventId) return true;
           if (p.matchup && hNorm && aNorm) {
@@ -140,6 +168,40 @@ export async function GET(request: NextRequest) {
           return false;
         });
 
+        const matched = allMatched.filter(isUpcomingProp);
+        if (allMatched.length > 0 && matched.length === 0) {
+          return buildStartedResponse();
+        }
+
+        const resolvedGameId = matched[0]?.gameId || allMatched[0]?.gameId || eventId;
+        if (resolvedGameId) {
+          try {
+            const perGameSnap = await readGamePropsSnapshot<any[]>(resolvedGameId);
+            if (perGameSnap && Array.isArray(perGameSnap.data) && perGameSnap.data.length > 0) {
+              const upcomingSnapProps = perGameSnap.data.filter(isUpcomingProp);
+              if (upcomingSnapProps.length === 0) {
+                return buildStartedResponse();
+              }
+              console.log(`Serving ${upcomingSnapProps.length} ${sport} player props (with alt ladders) from snapshots/props_${resolvedGameId}`);
+              return NextResponse.json(
+                {
+                  success: true,
+                  props: upcomingSnapProps,
+                  count: upcomingSnapProps.length,
+                  source: 'game_snapshot',
+                },
+                {
+                  headers: {
+                    'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=60',
+                  },
+                }
+              );
+            }
+          } catch (gsErr: any) {
+            console.warn('Per-game props snapshot read skipped:', gsErr?.message);
+          }
+        }
+
         if (matched.length > 0) {
           console.log(`Serving ${matched.length} ${sport} player props from shared snapshot cache (0 API quota used)`);
           return NextResponse.json(
@@ -151,7 +213,7 @@ export async function GET(request: NextRequest) {
             },
             {
               headers: {
-                'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800',
+                'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=60',
               },
             }
           );
@@ -251,6 +313,10 @@ export async function GET(request: NextRequest) {
     }
 
     const data = await response.json();
+
+    if (data?.commence_time && hasStarted(data.commence_time)) {
+      return buildStartedResponse();
+    }
     
     // Check remaining requests in response headers
     const remaining = response.headers.get('x-requests-remaining');

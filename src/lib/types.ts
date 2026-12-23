@@ -17,6 +17,7 @@ export type Team = {
   players: Player[];
   rank?: number;
   conference?: string;
+  record?: string;
   leadingScorer?: string;
   leadingRebounder?: string;
   leadingAssister?: string;
@@ -117,6 +118,7 @@ export interface UserProfile {
   lastCoinCollection?: string; // ISO 8601 string
   favoriteTeams?: string[];
   favoriteLeagues?: string[];
+  dismissedGuides?: string[];
   preferences?: BettingPreferences;
   isPro?: boolean;
   membershipTier?: string;

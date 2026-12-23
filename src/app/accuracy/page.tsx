@@ -30,6 +30,8 @@ import { Input } from '@/components/ui/input';
 
 import type { DateRange } from 'react-day-picker';
 import { useToast } from '@/hooks/use-toast';
+import { useUser } from '@/firebase';
+import { isUserAdmin } from '@/lib/admin';
 
 interface GradedPrediction {
     id: string;
@@ -64,6 +66,8 @@ const getYesterdayDateStr = () => {
 };
 
 export default function AccuracyPage() {
+    const { user } = useUser();
+    const isAdmin = isUserAdmin(user?.uid);
     const [predictions, setPredictions] = useState<GradedPrediction[]>([]);
     const [loading, setLoading] = useState(true);
     const [syncing, setSyncing] = useState(false);
@@ -195,9 +199,13 @@ export default function AccuracyPage() {
     const { toast } = useToast();
 
     const handleSync = async () => {
+        if (!user || !isAdmin) return;
         setSyncing(true);
         try {
-            const res = await fetch('/api/sync-accuracy');
+            const idToken = await user.getIdToken();
+            const res = await fetch('/api/sync-accuracy', {
+                headers: { Authorization: `Bearer ${idToken}` },
+            });
             if (res.ok) {
                 const data = await res.json();
                 await fetchPredictions(selectedSport);
@@ -376,16 +384,18 @@ export default function AccuracyPage() {
                     </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                    <Button
-                        onClick={handleSync}
-                        disabled={syncing}
-                        className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold gap-2 shadow-lg shadow-indigo-600/20"
-                    >
-                        <RefreshCcw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-                        {syncing ? 'Syncing & Grading...' : 'Sync & Grade Predictions'}
-                    </Button>
-                </div>
+                {isAdmin && (
+                    <div className="flex items-center gap-3">
+                        <Button
+                            onClick={handleSync}
+                            disabled={syncing}
+                            className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold gap-2 shadow-lg shadow-indigo-600/20"
+                        >
+                            <RefreshCcw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                            {syncing ? 'Syncing & Grading...' : 'Sync & Grade Predictions'}
+                        </Button>
+                    </div>
+                )}
             </div>
 
             {/* Top KPI Stats Cards */}

@@ -98,15 +98,117 @@ const LOGO_SPORTS = [
 
 const LIVE_SCORE_TTL_MS = 60_000; // 60s refresh for live/in-progress games (0 Firestore reads!)
 const STALE_OVERLAY_TTL_MS = 5 * 60_000; // 5m refresh for missing pregame odds / stale statuses (0 Firestore reads!)
+const SOCCER_STANDINGS_TTL_MS = 60 * 60_000; // 1h cache for soccer table positions (0 Firestore reads!)
 const LIVE_SCORE_CACHE_KEY = '__statloqLiveEspnScores__';
+const SOCCER_STANDINGS_CACHE_KEY = '__statloqSoccerStandings__';
+const SOCCER_SPORTS = new Set<SportName>(['EPL', 'UCL', 'MLS']);
+const SOCCER_STANDINGS_PATHS: Partial<Record<SportName, string>> = {
+  EPL: 'soccer/eng.1',
+  UCL: 'soccer/uefa.champions',
+  MLS: 'soccer/usa.1',
+};
+
+function formatOrdinal(n: number): string {
+  const v = Math.round(n);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  const mod100 = v % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${v}th`;
+  switch (v % 10) {
+    case 1:
+      return `${v}st`;
+    case 2:
+      return `${v}nd`;
+    case 3:
+      return `${v}rd`;
+    default:
+      return `${v}th`;
+  }
+}
+
+async function getSoccerTablePositions(sport: SportName): Promise<Map<string, string>> {
+  const path = SOCCER_STANDINGS_PATHS[sport];
+  if (!path) return new Map();
+
+  if (!(globalThis as any)[SOCCER_STANDINGS_CACHE_KEY]) {
+    (globalThis as any)[SOCCER_STANDINGS_CACHE_KEY] = new Map<
+      string,
+      { expiresAt: number; map: Map<string, string> }
+    >();
+  }
+  const cache: Map<string, { expiresAt: number; map: Map<string, string> }> = (globalThis as any)[
+    SOCCER_STANDINGS_CACHE_KEY
+  ];
+  const now = Date.now();
+  const cached = cache.get(sport);
+  if (cached && cached.expiresAt > now) {
+    return cached.map;
+  }
+
+  const map = new Map<string, string>();
+  try {
+    const res = await fetch(`https://site.api.espn.com/apis/v2/sports/${path}/standings`, {
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const children = Array.isArray(data?.children) ? data.children : [];
+      for (const group of children) {
+        const entries = Array.isArray(group?.standings?.entries) ? group.standings.entries : [];
+        for (const entry of entries) {
+          const rankStat = (entry?.stats || []).find((s: any) => s?.name === 'rank');
+          const rankVal = Number(rankStat?.value);
+          const ordinal = formatOrdinal(rankVal);
+          if (!ordinal) continue;
+          const teamId = entry?.team?.id ? String(entry.team.id) : '';
+          const displayName = entry?.team?.displayName ? String(entry.team.displayName).toLowerCase() : '';
+          if (teamId) map.set(`id:${teamId}`, ordinal);
+          if (displayName) map.set(`name:${displayName}`, ordinal);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: omit position if ESPN standings temporarily fail
+  }
+
+  if (map.size > 0) {
+    cache.set(sport, { expiresAt: now + SOCCER_STANDINGS_TTL_MS, map });
+  }
+  return map;
+}
+
+function lookupSoccerPosition(map: Map<string, string>, teamId?: string, teamName?: string): string | undefined {
+  if (teamId) {
+    const byId = map.get(`id:${teamId}`);
+    if (byId) return byId;
+  }
+  if (teamName) {
+    const byName = map.get(`name:${teamName.toLowerCase()}`);
+    if (byName) return byName;
+  }
+  return undefined;
+}
 
 interface LiveScorePatch {
   liveScore: { home: number; away: number };
   statusDetail?: string;
   statusState?: Game['statusState'];
   completed: boolean;
+  homeRecord?: string;
+  awayRecord?: string;
   odds?: Game['odds'];
   allOdds?: SportsbookOdds[];
+}
+
+function parseEspnTeamRecord(competitor: any): string | undefined {
+  const recs = competitor?.records;
+  if (!recs) return undefined;
+  const list = Array.isArray(recs) ? recs : [recs];
+  const overall =
+    list.find((r: any) => String(r?.type || '').toLowerCase() === 'total') ||
+    list.find((r: any) => String(r?.name || '').toLowerCase() === 'overall') ||
+    list[0];
+  const summary = typeof overall?.summary === 'string' ? overall.summary.trim() : '';
+  return summary || undefined;
 }
 
 function parseAmericanOddsValue(raw: unknown): number {
@@ -268,15 +370,22 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
   const sportNeeds = new Map<SportName, { hasLive: boolean; dates: Set<string> }>();
 
   for (const g of payload.games) {
-    if (g.completed || g.statusState === 'post') continue;
     const startMs = new Date(g.startTime || '').getTime();
     if (!Number.isFinite(startMs)) continue;
 
-    const isLiveWindow = startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
-    const isStaleUnfinished = now - startMs > 4.5 * 60 * 60_000 && now - startMs <= 48 * 60 * 60_000;
-    const isMissingOdds = !g.odds || !hasCompleteMoneyline(g.odds);
+    const isSoccer = SOCCER_SPORTS.has(g.sport);
+    const hasOrdinalPosition = (rec?: string) => Boolean(rec && /^\d+(st|nd|rd|th)$/.test(rec));
+    const isMissingRecord = isSoccer
+      ? !hasOrdinalPosition(g.homeTeam?.record) || !hasOrdinalPosition(g.awayTeam?.record)
+      : !g.homeTeam?.record || !g.awayTeam?.record;
+    const isFinished = Boolean(g.completed || g.statusState === 'post');
+    if (isFinished && !isMissingRecord) continue;
 
-    if (isLiveWindow || isStaleUnfinished || isMissingOdds) {
+    const isLiveWindow = !isFinished && startMs <= now + 5 * 60_000 && now - startMs <= 4.5 * 60 * 60_000;
+    const isStaleUnfinished = !isFinished && now - startMs > 4.5 * 60 * 60_000 && now - startMs <= 48 * 60 * 60_000;
+    const isMissingOdds = !isFinished && (!g.odds || !hasCompleteMoneyline(g.odds));
+
+    if (isLiveWindow || isStaleUnfinished || isMissingOdds || isMissingRecord) {
       let entry = sportNeeds.get(g.sport);
       if (!entry) {
         entry = { hasLive: false, dates: new Set() };
@@ -300,6 +409,9 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
       const datesToFetch = Array.from(need.dates).sort().slice(-2);
       const ttl = need.hasLive ? LIVE_SCORE_TTL_MS : STALE_OVERLAY_TTL_MS;
 
+      const isSoccer = SOCCER_SPORTS.has(sport);
+      const soccerStandings = isSoccer ? await getSoccerTablePositions(sport) : new Map<string, string>();
+
       await Promise.allSettled(
         datesToFetch.map(async dt => {
           const cacheKey = `${sport}:${dt}`;
@@ -321,6 +433,12 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
               const away = comp.competitors?.find((c: any) => c.homeAway === 'away');
               if (!home || !away) continue;
               const espnOddsParsed = parseEspnOdds(comp, home, away);
+              const homeRecord = isSoccer
+                ? lookupSoccerPosition(soccerStandings, String(home.team?.id || home.id || ''), String(home.team?.displayName || ''))
+                : parseEspnTeamRecord(home);
+              const awayRecord = isSoccer
+                ? lookupSoccerPosition(soccerStandings, String(away.team?.id || away.id || ''), String(away.team?.displayName || ''))
+                : parseEspnTeamRecord(away);
               const patch: LiveScorePatch = {
                 liveScore: {
                   home: isNaN(parseInt(home.score, 10)) ? 0 : parseInt(home.score, 10),
@@ -329,6 +447,8 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
                 statusDetail: comp.status?.type?.detail,
                 statusState: comp.status?.type?.state,
                 completed: comp.status?.type?.completed ?? comp.status?.type?.state === 'post',
+                ...(homeRecord ? { homeRecord } : {}),
+                ...(awayRecord ? { awayRecord } : {}),
                 ...(espnOddsParsed ? { odds: espnOddsParsed.odds, allOdds: espnOddsParsed.allOdds } : {}),
               };
               byId.set(String(ev.id), patch);
@@ -356,6 +476,8 @@ async function overlayLiveEspnScores(payload: DashboardPayload): Promise<Dashboa
         statusDetail: patch.statusDetail,
         statusState: patch.statusState,
         completed: patch.completed,
+        homeTeam: patch.homeRecord ? { ...g.homeTeam, record: patch.homeRecord } : g.homeTeam,
+        awayTeam: patch.awayRecord ? { ...g.awayTeam, record: patch.awayRecord } : g.awayTeam,
       };
 
       // Only fill missing odds or incomplete moneylines — never overwrite real multi-book lines
@@ -453,16 +575,27 @@ async function getServerTeamLogos(): Promise<Map<string, string>> {
  */
 async function fetchThreeDayEspnSchedule(): Promise<Game[]> {
   const dates = [-1, 0, 1].map(getEtDateStr);
-  const results = await Promise.allSettled(
-    ESPN_SOURCES.flatMap(src =>
-      dates.map(async dt => {
-        const res = await fetch(`${src.url}?dates=${dt}&limit=100`, { cache: 'no-store' });
-        if (!res.ok) return { data: null, src };
-        const data = await res.json();
-        return { data, src };
-      })
-    )
-  );
+  const [results, eplStandings, uclStandings, mlsStandings] = await Promise.all([
+    Promise.allSettled(
+      ESPN_SOURCES.flatMap(src =>
+        dates.map(async dt => {
+          const res = await fetch(`${src.url}?dates=${dt}&limit=100`, { cache: 'no-store' });
+          if (!res.ok) return { data: null, src };
+          const data = await res.json();
+          return { data, src };
+        })
+      )
+    ),
+    getSoccerTablePositions('EPL'),
+    getSoccerTablePositions('UCL'),
+    getSoccerTablePositions('MLS'),
+  ]);
+
+  const soccerStandingsBySport: Partial<Record<SportName, Map<string, string>>> = {
+    EPL: eplStandings,
+    UCL: uclStandings,
+    MLS: mlsStandings,
+  };
 
   const byId = new Map<string, Game>();
 
@@ -493,17 +626,33 @@ async function fetchThreeDayEspnSchedule(): Promise<Game[]> {
       const compNotes = comp.notes?.[0]?.headline || '';
       const leagueContext = [leagueName, compNotes].filter(Boolean).join(' • ');
 
+      const isSoccer = SOCCER_SPORTS.has(src.sport);
+      const soccerStandings = isSoccer ? soccerStandingsBySport[src.sport] : undefined;
+      const homeRecord =
+        isSoccer && soccerStandings
+          ? lookupSoccerPosition(soccerStandings, getSafeId(home), String(home.team?.displayName || ''))
+          : isSoccer
+            ? undefined
+            : parseEspnTeamRecord(home);
+      const awayRecord =
+        isSoccer && soccerStandings
+          ? lookupSoccerPosition(soccerStandings, getSafeId(away), String(away.team?.displayName || ''))
+          : isSoccer
+            ? undefined
+            : parseEspnTeamRecord(away);
       const homeTeam: Team = {
         id: getSafeId(home),
         name: String(home.team?.displayName || ''),
         logo: getLogo(home),
         players: [],
+        ...(homeRecord ? { record: homeRecord } : {}),
       };
       const awayTeam: Team = {
         id: getSafeId(away),
         name: String(away.team?.displayName || ''),
         logo: getLogo(away),
         players: [],
+        ...(awayRecord ? { record: awayRecord } : {}),
       };
 
       if (!homeTeam.name || !awayTeam.name) continue;

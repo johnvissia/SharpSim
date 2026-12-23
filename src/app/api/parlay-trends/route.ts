@@ -164,7 +164,34 @@ async function fetchAthleteGamelog(sport: string, athleteId: string): Promise<an
 
   const data = await res.json();
   const statNames: string[] = data.names || [];
-  const recent = data.seasonTypes?.[0]?.categories?.[0]?.events?.slice(0, 10) || [];
+  // Flatten ALL categories (e.g. December, November, October) in the Regular Season
+  // so players always get their true last 10 games PLAYED instead of just the current month.
+  const seasonTypes: any[] = Array.isArray(data.seasonTypes) ? data.seasonTypes : [];
+  const regSeason =
+    seasonTypes.find(st => /regular/i.test(String(st?.displayName || ''))) || seasonTypes[0];
+  const rawEvents: any[] = Array.isArray(regSeason?.categories)
+    ? regSeason.categories.flatMap((c: any) => (Array.isArray(c?.events) ? c.events : []))
+    : [];
+  const seenEventIds = new Set<string>();
+  const minutesIdx = statNames.indexOf('minutes');
+  const recent = rawEvents
+    .filter((e: any) => {
+      const id = String(e?.eventId || '');
+      if (!id || seenEventIds.has(id)) return false;
+      // Skip 0-minute appearances if ESPN includes minutes in the gamelog
+      if (minutesIdx !== -1) {
+        const minRaw = e?.stats?.[minutesIdx];
+        if (minRaw === '0' || minRaw === '0:00' || minRaw === 0 || minRaw === '-') return false;
+      }
+      seenEventIds.add(id);
+      return true;
+    })
+    .sort((a: any, b: any) => {
+      const ta = new Date(data.events?.[a.eventId]?.gameDate || 0).getTime();
+      const tb = new Date(data.events?.[b.eventId]?.gameDate || 0).getTime();
+      return tb - ta;
+    })
+    .slice(0, 10);
   const idx = (name: string) => statNames.indexOf(name);
 
   const games = recent
@@ -322,6 +349,21 @@ export async function POST(request: NextRequest) {
         rosterBySport.set(sport, merged);
       })
     );
+
+    // When called with games only (no players list), return the full team rosters for those games
+    // so /player-props can render team-colored JerseyBadges without browser CORS issues.
+    if (players.length === 0) {
+      for (const [, merged] of rosterBySport.entries()) {
+        Object.assign(rosterOut, merged);
+      }
+      return NextResponse.json({
+        success: true,
+        rosters: rosterOut,
+        logs: {},
+        count: 0,
+        resolvedPlayers: 0,
+      });
+    }
 
     // 2. Resolve athleteId & meta strictly from the player's own matchup teams first
     const toFetch: Array<{ sport: ActivePropSport | string; playerName: string; athleteId: string }> = [];

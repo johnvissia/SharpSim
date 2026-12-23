@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db, auth } from '@/lib/firebase';
 import { FieldValue } from 'firebase-admin/firestore';
-import { resilientGetDoc, updateRestDoc } from '@/lib/firestore-rest';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,7 +13,7 @@ async function verifyToken(idToken: string): Promise<string | null> {
   try {
     const decoded = await auth.verifyIdToken(idToken);
     if (decoded?.uid) return decoded.uid;
-  } catch (err: any) {
+  } catch {
     // Admin SDK failed, fall back to Identity Toolkit REST
   }
 
@@ -23,7 +22,7 @@ async function verifyToken(idToken: string): Promise<string | null> {
     const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken })
+      body: JSON.stringify({ idToken }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -52,62 +51,66 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized: Invalid token or expired session.' }, { status: 401 });
     }
 
-    // Resiliently fetch user profile (Admin SDK with REST fallback, using verified idToken for auth)
-    const userData = await resilientGetDoc<any>('users', uid, idToken);
-
-    if (!userData) {
-      return NextResponse.json({ success: false, error: 'User profile not found.' }, { status: 404 });
-    }
-
     const now = Date.now();
-    const lastCollected = userData.lastCoinCollection ? new Date(userData.lastCoinCollection).getTime() : 0;
-    const timeSinceLast = now - lastCollected;
-
-    if (timeSinceLast < COOLDOWN_MS) {
-      const remainingMs = COOLDOWN_MS - timeSinceLast;
-      const hoursRemaining = Math.ceil(remainingMs / (1000 * 60 * 60));
-      return NextResponse.json({
-        success: false,
-        error: `Daily reward is on cooldown. Please check back in ${hoursRemaining} hour${hoursRemaining === 1 ? '' : 's'}.`,
-        nextAvailable: new Date(lastCollected + COOLDOWN_MS).toISOString(),
-      }, { status: 429 });
-    }
-
     const newTimestamp = new Date(now).toISOString();
-    const currentBalance = Number(userData.balance) || 0;
-    const newBalance = currentBalance + DAILY_REWARD_COINS;
+    const userRef = db.collection('users').doc(uid);
 
-    // Try Admin SDK update first
-    let updated = false;
-    try {
-      const userRef = db.collection('users').doc(uid);
-      await userRef.update({
+    // Atomic transaction prevents concurrent requests from double-claiming the daily reward
+    const result = await db.runTransaction(async tx => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists) {
+        return { kind: 'not_found' as const };
+      }
+
+      const userData = snap.data() || {};
+      const lastCollected = userData.lastCoinCollection ? new Date(userData.lastCoinCollection).getTime() : 0;
+      const safeLastCollected = Number.isFinite(lastCollected) ? lastCollected : 0;
+      const timeSinceLast = now - safeLastCollected;
+
+      if (timeSinceLast < COOLDOWN_MS) {
+        const remainingMs = COOLDOWN_MS - timeSinceLast;
+        const hoursRemaining = Math.ceil(remainingMs / (1000 * 60 * 60));
+        return {
+          kind: 'cooldown' as const,
+          hoursRemaining,
+          nextAvailable: new Date(safeLastCollected + COOLDOWN_MS).toISOString(),
+        };
+      }
+
+      const currentBalance = Number(userData.balance) || 0;
+      const newBalance = currentBalance + DAILY_REWARD_COINS;
+
+      tx.update(userRef, {
         balance: FieldValue.increment(DAILY_REWARD_COINS),
         lastCoinCollection: newTimestamp,
         updatedAt: FieldValue.serverTimestamp(),
       });
-      updated = true;
-    } catch (adminErr: any) {
-      console.warn('[collect-coins] Admin SDK update failed, using resilient REST patch:', adminErr.message);
+
+      return { kind: 'ok' as const, newBalance };
+    });
+
+    if (result.kind === 'not_found') {
+      return NextResponse.json({ success: false, error: 'User profile not found.' }, { status: 404 });
     }
 
-    // Fallback to REST patch if Admin SDK failed (passing user's idToken for security rules authorization)
-    if (!updated) {
-      await updateRestDoc('users', uid, {
-        balance: newBalance,
-        lastCoinCollection: newTimestamp,
-        updatedAt: newTimestamp,
-      }, idToken);
+    if (result.kind === 'cooldown') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Daily reward is on cooldown. Please check back in ${result.hoursRemaining} hour${result.hoursRemaining === 1 ? '' : 's'}.`,
+          nextAvailable: result.nextAvailable,
+        },
+        { status: 429 }
+      );
     }
 
     return NextResponse.json({
       success: true,
       message: `Successfully collected ${DAILY_REWARD_COINS} coins!`,
       reward: DAILY_REWARD_COINS,
-      newBalance,
+      newBalance: result.newBalance,
       lastCoinCollection: newTimestamp,
     });
-
   } catch (error: any) {
     console.error('[collect-coins] Error:', error);
     return NextResponse.json({ success: false, error: error.message || 'Server error' }, { status: 500 });

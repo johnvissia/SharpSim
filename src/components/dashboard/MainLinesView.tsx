@@ -5,6 +5,7 @@ import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
 import { sportIconMap } from '@/lib/team-logos';
 import Image from 'next/image';
+import { cn } from '@/lib/utils';
 
 const OddsButton = ({
   onClick,
@@ -24,11 +25,12 @@ const OddsButton = ({
       onClick(e);
     }}
     disabled={disabled}
-    className={`w-full h-11 rounded-md border flex flex-col items-center justify-center px-2 text-xs leading-tight transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+    className={cn(
+      'w-full h-12 rounded-lg border flex flex-col items-center justify-center px-2 text-xs leading-tight transition-colors disabled:opacity-40 disabled:pointer-events-none',
       isSelected
-        ? 'bg-indigo-600/20 border-indigo-500 text-white'
-        : 'bg-[#141824] border-slate-800 text-slate-200 hover:border-slate-600 hover:bg-slate-800/70'
-    }`}
+        ? 'bg-indigo-500/20 border-indigo-400/70 text-white'
+        : 'bg-white/[0.03] border-white/10 text-slate-100 hover:border-white/25 hover:bg-white/[0.06]'
+    )}
   >
     {children}
   </button>
@@ -48,8 +50,8 @@ export function MainLinesView({ game }: { game: Game }) {
 
   if (!odds) {
     return (
-      <div className="text-center text-slate-500 text-xs py-6">
-        Odds for this game are not available.
+      <div className="rounded-lg border border-dashed border-white/10 py-6 text-center text-xs text-slate-500">
+        Odds for this game are not available yet.
       </div>
     );
   }
@@ -86,135 +88,189 @@ export function MainLinesView({ game }: { game: Game }) {
   const isSoccer = sport === 'EPL' || sport === 'UCL' || sport === 'MLS';
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {/* Column Headers */}
-      <div className="grid grid-cols-12 items-center text-center text-[10px] text-slate-500 font-medium uppercase tracking-wider px-1 pb-1">
-        <div className="col-span-5 text-left" />
-        <div className="col-span-2 sm:col-span-2">Spread</div>
-        <div className="col-span-3 sm:col-span-3">Total</div>
-        <div className="col-span-2 sm:col-span-2">Moneyline</div>
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(160px,1.15fr)_1fr] items-center gap-3 px-1">
+        <div className="hidden sm:block" />
+        <div className="grid grid-cols-3 gap-2.5 text-center text-[10px] font-medium uppercase tracking-wider text-slate-500">
+          <div>Spread</div>
+          <div>Total</div>
+          <div>Moneyline</div>
+        </div>
       </div>
 
       {/* Away Team Row */}
-      <div className="grid grid-cols-12 items-center gap-2 px-1 py-1">
-        <div className="col-span-5 flex items-center gap-2.5 min-w-0">
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(160px,1.15fr)_1fr] items-center gap-2 sm:gap-3 px-1">
+        <div className="flex items-center gap-2.5 min-w-0">
           {awayTeam.logo ? (
-            <Image src={awayTeam.logo} alt={awayTeam.name} width={22} height={22} className="h-5 w-5 object-contain shrink-0" />
+            <Image
+              src={awayTeam.logo}
+              alt={awayTeam.name}
+              width={22}
+              height={22}
+              className="h-5 w-5 object-contain shrink-0"
+            />
           ) : (
-            <AwayIcon className="w-4 h-4 text-slate-500 shrink-0" />
+            <AwayIcon className="h-4 w-4 text-slate-500 shrink-0" />
           )}
-          <span className="text-sm font-medium text-slate-100 truncate">{awayTeam.name}</span>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="truncate text-sm font-medium text-slate-100">{awayTeam.name}</span>
+            {awayTeam.record && (
+              <span className="shrink-0 text-[11px] text-slate-500 tabular-nums">
+                {awayTeam.record}
+              </span>
+            )}
+          </div>
         </div>
-        <div className="col-span-2">
+        <div className="grid grid-cols-3 gap-2.5">
           {odds.spread && odds.spread.away !== undefined ? (
             <OddsButton
               onClick={() => handlePick(awaySpreadPick, odds.spread.away, 'spread')}
-              disabled={!canBet}
+              disabled={!canBet || odds.spread.away === 0}
               isSelected={isPickInSlip('spread', awaySpreadPick)}
             >
               <span className="font-mono font-semibold tabular-nums">{awaySpreadLabel}</span>
-              <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">{formatOdds(odds.spread.away)}</span>
+              <span className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                {formatOdds(odds.spread.away)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
-        </div>
-        <div className="col-span-3">
+
           {odds.total && odds.total.over !== undefined ? (
             <OddsButton
               onClick={() => handlePick(`Over ${odds.total.points}`, odds.total.over, 'total')}
-              disabled={!canBet}
+              disabled={!canBet || odds.total.over === 0}
               isSelected={isPickInSlip('total', `Over ${odds.total.points}`)}
             >
               <span className="font-mono font-semibold tabular-nums">O {odds.total.points}</span>
-              <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">{formatOdds(odds.total.over)}</span>
+              <span className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                {formatOdds(odds.total.over)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
-        </div>
-        <div className="col-span-2">
+
           {odds.moneyline && odds.moneyline.away !== undefined ? (
             <OddsButton
               onClick={() => handlePick(awayTeam.name, odds.moneyline.away, 'moneyline')}
-              disabled={!canBet}
+              disabled={!canBet || odds.moneyline.away === 0}
               isSelected={isPickInSlip('moneyline', awayTeam.name)}
             >
-              <span className="font-mono font-semibold tabular-nums">{formatOdds(odds.moneyline.away)}</span>
+              <span className="font-mono font-semibold tabular-nums">
+                {formatOdds(odds.moneyline.away)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
         </div>
       </div>
 
       {/* Draw Row for Soccer 3-Way Markets */}
-      {isSoccer && odds.moneyline?.draw !== undefined ? (
-        <div className="grid grid-cols-12 items-center gap-2 px-1 py-1">
-          <div className="col-span-5 text-sm font-medium text-slate-400 pl-7">Draw</div>
-          <div className="col-span-2 text-center text-xs text-slate-600">-</div>
-          <div className="col-span-3 text-center text-xs text-slate-600">-</div>
-          <div className="col-span-2">
+      {isSoccer && odds.moneyline?.draw !== undefined && odds.moneyline.draw !== 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-[minmax(160px,1.15fr)_1fr] items-center gap-2 sm:gap-3 px-1">
+          <div className="pl-7 text-sm font-medium text-slate-400">Draw</div>
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
             <OddsButton
               onClick={() => handlePick('Draw', odds.moneyline.draw!, 'moneyline')}
               disabled={!canBet}
               isSelected={isPickInSlip('moneyline', 'Draw')}
             >
-              <span className="font-mono font-semibold tabular-nums">{formatOdds(odds.moneyline.draw)}</span>
+              <span className="font-mono font-semibold tabular-nums">
+                {formatOdds(odds.moneyline.draw)}
+              </span>
             </OddsButton>
           </div>
         </div>
       ) : null}
 
       {/* Home Team Row */}
-      <div className="grid grid-cols-12 items-center gap-2 px-1 py-1">
-        <div className="col-span-5 flex items-center gap-2.5 min-w-0">
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(160px,1.15fr)_1fr] items-center gap-2 sm:gap-3 px-1">
+        <div className="flex items-center gap-2.5 min-w-0">
           {homeTeam.logo ? (
-            <Image src={homeTeam.logo} alt={homeTeam.name} width={22} height={22} className="h-5 w-5 object-contain shrink-0" />
+            <Image
+              src={homeTeam.logo}
+              alt={homeTeam.name}
+              width={22}
+              height={22}
+              className="h-5 w-5 object-contain shrink-0"
+            />
           ) : (
-            <HomeIcon className="w-4 h-4 text-slate-500 shrink-0" />
+            <HomeIcon className="h-4 w-4 text-slate-500 shrink-0" />
           )}
-          <span className="text-sm font-medium text-slate-100 truncate">{homeTeam.name}</span>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="truncate text-sm font-medium text-slate-100">{homeTeam.name}</span>
+            {homeTeam.record && (
+              <span className="shrink-0 text-[11px] text-slate-500 tabular-nums">
+                {homeTeam.record}
+              </span>
+            )}
+          </div>
         </div>
-        <div className="col-span-2">
+        <div className="grid grid-cols-3 gap-2.5">
           {odds.spread && odds.spread.home !== undefined ? (
             <OddsButton
               onClick={() => handlePick(homeSpreadPick, odds.spread.home, 'spread')}
-              disabled={!canBet}
+              disabled={!canBet || odds.spread.home === 0}
               isSelected={isPickInSlip('spread', homeSpreadPick)}
             >
               <span className="font-mono font-semibold tabular-nums">{homeSpreadLabel}</span>
-              <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">{formatOdds(odds.spread.home)}</span>
+              <span className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                {formatOdds(odds.spread.home)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
-        </div>
-        <div className="col-span-3">
+
           {odds.total && odds.total.under !== undefined ? (
             <OddsButton
               onClick={() => handlePick(`Under ${odds.total.points}`, odds.total.under, 'total')}
-              disabled={!canBet}
+              disabled={!canBet || odds.total.under === 0}
               isSelected={isPickInSlip('total', `Under ${odds.total.points}`)}
             >
               <span className="font-mono font-semibold tabular-nums">U {odds.total.points}</span>
-              <span className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">{formatOdds(odds.total.under)}</span>
+              <span className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                {formatOdds(odds.total.under)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
-        </div>
-        <div className="col-span-2">
+
           {odds.moneyline && odds.moneyline.home !== undefined ? (
             <OddsButton
               onClick={() => handlePick(homeTeam.name, odds.moneyline.home, 'moneyline')}
-              disabled={!canBet}
+              disabled={!canBet || odds.moneyline.home === 0}
               isSelected={isPickInSlip('moneyline', homeTeam.name)}
             >
-              <span className="font-mono font-semibold tabular-nums">{formatOdds(odds.moneyline.home)}</span>
+              <span className="font-mono font-semibold tabular-nums">
+                {formatOdds(odds.moneyline.home)}
+              </span>
             </OddsButton>
           ) : (
-            <div className="h-11 flex items-center justify-center text-xs text-slate-600">-</div>
+            <div className="flex h-12 items-center justify-center rounded-lg border border-white/5 text-xs text-slate-600">
+              -
+            </div>
           )}
         </div>
       </div>

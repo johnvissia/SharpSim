@@ -702,6 +702,12 @@ export function gradePlayerPropLeg(
     return actual > line ? 'won' : 'lost';
   }
 
+  // Milestone alt props like "25+", "3+ Threes", "10+ Rebounds" win on exact hit (no push)
+  const isMilestonePlus = /\d+(?:\.\d+)?\+/.test(pickLower);
+  if (isMilestonePlus) {
+    return actual >= line ? 'won' : 'lost';
+  }
+
   if (actual === line) return 'push';
   if (pickLower.includes('under')) {
     return actual < line ? 'won' : 'lost';

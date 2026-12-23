@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { resilientSetDoc, batchSetRestDocs } from '@/lib/firestore-rest';
 import { sportKeyMapping } from '@/lib/sports';
 import {
@@ -19,13 +20,11 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     try {
-        // Auth check (if CRON_SECRET is configured)
-        const authHeader = request.headers.get('Authorization');
-        const cronSecret = process.env.CRON_SECRET;
-        if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
 
         const providerChain = getOddsProviderChain();
         if (providerChain.length === 0) throw new Error("Missing odds API key (PROPLINE_API_KEY or ODDS_API_KEY)");

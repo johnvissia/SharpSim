@@ -15,8 +15,8 @@ import { calculateParlay } from '@/lib/parlay';
 import { americanToDecimal } from '@/context/OddsFormatContext';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
-import { collection, doc, writeBatch, increment, FieldPath } from 'firebase/firestore';
-import type { UserBet, ParlayLeg, SportName, UserProfile } from '@/lib/types';
+import { doc } from 'firebase/firestore';
+import type { UserProfile } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 export function BetSlip() {
@@ -26,6 +26,7 @@ export function BetSlip() {
   const [stake, setStake] = useState('');
   const [sportsbook, setSportsbook] = useState('');
   const [profitBoost, setProfitBoost] = useState('');
+  const [isPlacing, setIsPlacing] = useState(false);
   const { toast } = useToast();
 
   // Clear profit boost if user switches back to Simulation mode
@@ -183,7 +184,8 @@ export function BetSlip() {
   }, [picks, stake, activeBoostPercent]);
 
   const handlePlaceBet = async () => {
-    if (!user || !firestore || !stake) {
+    if (isPlacing) return;
+    if (!user || !stake) {
       toast({
         variant: 'destructive',
         title: 'Error',
@@ -193,7 +195,7 @@ export function BetSlip() {
     }
 
     const stakeNum = parseFloat(stake);
-    if (stakeNum <= 0) {
+    if (!Number.isFinite(stakeNum) || stakeNum <= 0) {
       toast({
         variant: 'destructive',
         title: 'Invalid Stake',
@@ -226,199 +228,52 @@ export function BetSlip() {
       return;
     }
 
-    const timeLimitMS = 15 * 60 * 1000;
-    const now = new Date().getTime();
-
-    // Check if any game starts in 15 minutes or less
-    const invalidPick = picks.find(p => {
-      if (!p.game.startTime) return false;
-      const gameStart = new Date(p.game.startTime).getTime();
-      return now >= gameStart - timeLimitMS;
-    });
-
-    if (invalidPick) {
-      toast({
-        variant: 'destructive',
-        title: 'Bet Unavailable',
-        description: `The game (${invalidPick.game.awayTeam?.name} @ ${invalidPick.game.homeTeam?.name}) starts in less than 15 minutes. Betting is frozen.`,
-      });
-      return;
-    }
-
-    const userDocRef = doc(firestore, 'users', user.uid);
-    const betsCollectionRef = collection(firestore, 'users', user.uid, 'bets');
-    const batch = writeBatch(firestore);
-
+    setIsPlacing(true);
     try {
-      let newBet: Omit<UserBet, 'id'>;
-
-      if (picks.length === 1) {
-        const pick = picks[0];
-
-        let gameIdForGrading: string;
-        if (pick.betType === 'player_prop') {
-          // Player props are graded against ESPN stats, which use the ESPN game ID.
-          gameIdForGrading = pick.game.id!;
-        } else {
-          // Game lines are graded against Odds API data, which uses the Odds API game ID.
-          gameIdForGrading = pick.game.oddsApiId || pick.game.id!;
-        }
-
-        const baseBet: Omit<UserBet, 'id'> = {
-          gameId: gameIdForGrading,
-          userId: user.uid,
-          sport: pick.game.sport as SportName,
-          betType: pick.betType,
-          pick: pick.pick,
-          matchup: pick.game.homeTeam && pick.game.awayTeam ? `${pick.game.awayTeam.name} @ ${pick.game.homeTeam.name}` : pick.pick,
-          commenceTime: pick.game.startTime,
-          stake: stakeNum,
-          odds: activeBoostPercent > 0 ? boostedOdds : pick.odds,
-          potentialWinnings: activeBoostPercent > 0 ? boostedPayout : potentialPayout,
-          status: 'pending' as const,
-          placedAt: new Date().toISOString(),
-          isRealMoney: isRealMoneyMode,
-          ...(isRealMoneyMode && sportsbook ? { sportsbook } : {}),
-          ...(activeBoostPercent > 0
-            ? { profitBoostPercent: activeBoostPercent, originalOdds: pick.odds }
+      const idToken = await user.getIdToken();
+      const payload = {
+        stake: stakeNum,
+        isRealMoney: isRealMoneyMode,
+        ...(isRealMoneyMode && sportsbook ? { sportsbook } : {}),
+        ...(isRealMoneyMode && activeBoostPercent > 0 ? { profitBoostPercent: activeBoostPercent } : {}),
+        picks: picks.map(p => ({
+          gameId: p.betType === 'player_prop' ? p.game.id : (p.game.oddsApiId || p.game.id),
+          sport: p.game.sport,
+          betType: p.betType,
+          pick: p.pick,
+          matchup:
+            p.game.homeTeam && p.game.awayTeam
+              ? `${p.game.awayTeam.name} @ ${p.game.homeTeam.name}`
+              : p.pick,
+          commenceTime: p.game.startTime,
+          odds: p.odds,
+          homeTeamName: p.game.homeTeam?.name || '',
+          awayTeamName: p.game.awayTeam?.name || '',
+          homeConference: p.game.homeTeam?.conference || '',
+          awayConference: p.game.awayTeam?.conference || '',
+          ...(p.betType === 'player_prop'
+            ? {
+                playerId: p.playerId,
+                market: p.market,
+                line: p.line,
+              }
             : {}),
-        };
-
-        if (pick.betType === 'player_prop') {
-          newBet = {
-            ...baseBet,
-            playerId: pick.playerId,
-            market: pick.market,
-            line: pick.line,
-          };
-        } else {
-          newBet = baseBet;
-        }
-
-      } else { // Parlay
-        const parlayLegs: ParlayLeg[] = picks.map(p => {
-
-          let gameIdForGrading: string;
-          if (p.betType === 'player_prop') {
-            // Player props use ESPN game ID for grading
-            gameIdForGrading = p.game.id!;
-          } else {
-            // Other bets use Odds API game ID
-            gameIdForGrading = p.game.oddsApiId || p.game.id!;
-          }
-
-          const leg: Partial<ParlayLeg> = {
-            gameId: gameIdForGrading,
-            matchup: p.game.homeTeam && p.game.awayTeam ? `${p.game.awayTeam.name} @ ${p.game.homeTeam.name}` : p.pick,
-            commenceTime: p.game.startTime,
-            pick: p.pick,
-            betType: p.betType,
-            odds: p.odds,
-            status: 'pending',
-            sport: p.game.sport,
-          };
-
-          if (p.betType === 'player_prop') {
-            leg.playerId = p.playerId;
-            leg.market = p.market;
-            leg.line = p.line;
-          }
-
-          return leg as ParlayLeg;
-        });
-
-        newBet = {
-          gameId: picks.map(p => {
-            if (p.betType === 'player_prop') {
-              return p.game.id!;
-            }
-            return p.game.oddsApiId || p.game.id!;
-          }).join(','),
-          userId: user.uid,
-          sport: picks[0].game.sport!,
-          betType: 'parlay',
-          pick: `${picks.length}-Leg Parlay`,
-          stake: stakeNum,
-          odds: activeBoostPercent > 0 ? boostedOdds : combinedOdds,
-          potentialWinnings: activeBoostPercent > 0 ? boostedPayout : potentialPayout,
-          status: 'pending',
-          placedAt: new Date().toISOString(),
-          legs: parlayLegs,
-          isRealMoney: isRealMoneyMode,
-          ...(isRealMoneyMode && sportsbook ? { sportsbook } : {}),
-          ...(activeBoostPercent > 0
-            ? { profitBoostPercent: activeBoostPercent, originalOdds: combinedOdds }
-            : {}),
-        };
-      }
-
-      const newBetRef = doc(betsCollectionRef);
-      batch.set(newBetRef, newBet);
-      
-      const updateArgs: Array<string | FieldPath | ReturnType<typeof increment>> = [];
-      if (!isRealMoneyMode) {
-        updateArgs.push('balance', increment(-stakeNum));
-      }
-
-      // Accumulate preference counts safely using FieldPath so dots in names
-      // (e.g. "J.J. McCarthy", "St. Louis Blues") never create nested Firestore maps.
-      const prefCounts = new Map<string, { category: string; key: string; count: number }>();
-      const bumpPref = (category: string, rawKey?: string) => {
-        const key = (rawKey || '').trim();
-        if (!key) return;
-        const mapKey = `${category}\u0000${key}`;
-        const existing = prefCounts.get(mapKey);
-        if (existing) existing.count += 1;
-        else prefCounts.set(mapKey, { category, key, count: 1 });
+        })),
       };
 
-      const extractCleanPlayerName = (pickStr: string, marketStr?: string): string => {
-        const beforeDash = (pickStr || '').split(' - ')[0] || pickStr || '';
-        const beforeOU = beforeDash.replace(/\s+(Over|Under)\b.*$/i, '').trim();
-        if (marketStr) {
-          const escaped = marketStr.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          if (escaped) {
-            return beforeOU.replace(new RegExp(`\\s+${escaped}$`, 'i'), '').trim() || beforeOU;
-          }
-        }
-        return beforeOU;
-      };
-
-      picks.forEach(p => {
-        if (p.game.sport) {
-          bumpPref('sports', p.game.sport);
-        }
-        if (p.betType) {
-          bumpPref('betTypes', p.betType);
-        }
-
-        if (p.betType === 'player_prop') {
-          bumpPref('players', extractCleanPlayerName(p.pick, p.market));
-        } else {
-          if (p.game.homeTeam && p.pick.includes(p.game.homeTeam.name)) {
-            bumpPref('teams', p.game.homeTeam.name);
-            if (p.game.sport === 'NCAAM' && p.game.homeTeam.conference) {
-              bumpPref('conferences', p.game.homeTeam.conference);
-            }
-          } else if (p.game.awayTeam && p.pick.includes(p.game.awayTeam.name)) {
-            bumpPref('teams', p.game.awayTeam.name);
-            if (p.game.sport === 'NCAAM' && p.game.awayTeam.conference) {
-              bumpPref('conferences', p.game.awayTeam.conference);
-            }
-          }
-        }
+      const res = await fetch('/api/bets/place', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(payload),
       });
 
-      for (const { category, key, count } of prefCounts.values()) {
-        updateArgs.push(new FieldPath('preferences', category, key), increment(count));
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || 'Could not place bet.');
       }
-
-      if (updateArgs.length >= 2) {
-        const [firstField, firstVal, ...rest] = updateArgs;
-        batch.update(userDocRef, firstField as string | FieldPath, firstVal, ...rest);
-      }
-
-      await batch.commit();
 
       toast({
         title: 'Bet Placed!',
@@ -437,6 +292,8 @@ export function BetSlip() {
         description: error.message || 'Could not place bet. You may not have enough coins.',
         variant: 'destructive',
       });
+    } finally {
+      setIsPlacing(false);
     }
   };
 
@@ -658,10 +515,10 @@ export function BetSlip() {
           </div>
           <Button
             className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
-            disabled={!stake || parseFloat(stake) <= 0 || !user}
+            disabled={!stake || parseFloat(stake) <= 0 || !user || isPlacing}
             onClick={handlePlaceBet}
           >
-            Place Bet
+            {isPlacing ? 'Placing Bet...' : 'Place Bet'}
           </Button>
         </div>
       </CardContent>

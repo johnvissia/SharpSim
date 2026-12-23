@@ -1,11 +1,12 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { db } from '@/lib/firebase';
 import { resilientSetDoc } from '@/lib/firestore-rest';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-    return POST();
+export async function GET(request: NextRequest) {
+    return POST(request);
 }
 
 const WEIGHT_SEASON = 0.70;
@@ -72,7 +73,11 @@ function calculateNetRating(margin: number, possessions: number): number {
     return 100 * (margin / possessions);
 }
 
-export async function POST() {
+export async function POST(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     try {
         let teams: any[] = [];
         try {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { fetchEspnSchedule } from '@/lib/espn';
 import { normalizeTeamName } from '@/lib/team-names';
 import { DailyGame } from '@/lib/types';
@@ -61,12 +62,14 @@ async function fetchScoreFromEspnSummary(gameId: string, sport: string) {
     }
 }
 
+export async function POST(request: NextRequest) {
+    return GET(request);
+}
+
 export async function GET(request: NextRequest) {
-    // Auth check (if CRON_SECRET is configured)
-    const authHeader = request.headers.get('Authorization');
-    const cronSecret = process.env.CRON_SECRET;
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
     }
 
     // Derive base URL from the incoming request so we work on any port

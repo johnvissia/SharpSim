@@ -1,5 +1,6 @@
 // src/app/api/calculate-power-ratings/route.ts
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { db } from '@/lib/firebase';
 import { resilientGetCollection, resilientUpdateDoc, resilientSetDoc } from '@/lib/firestore-rest';
 import {
@@ -463,13 +464,11 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const authResult = await verifyApiAuth(request);
+  if (!authResult.authorized) {
+    return authResult.errorResponse!;
+  }
   try {
-    // Auth check (if CRON_SECRET is configured)
-    const authHeader = request.headers.get('Authorization');
-    const cronSecret = process.env.CRON_SECRET;
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     console.log('🔢 Starting Complete Power Ratings Calculation...');
 

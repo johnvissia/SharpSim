@@ -4,7 +4,7 @@ import { verifyApiAuth } from '@/lib/api-auth';
 import { batchSetRestDocs } from '@/lib/firestore-rest';
 import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
 import { invalidatePlayerPropsCache } from '@/lib/player-props-cache';
-import { publishPlayerPropsSnapshot } from '@/lib/snapshots';
+import { publishPlayerPropsSnapshot, writeGamePropsSnapshot } from '@/lib/snapshots';
 import {
     getOddsProviderChain,
     buildProviderUrl,
@@ -36,6 +36,37 @@ const MARKET_KEY_ALIASES: Record<string, string> = {
 };
 
 const ONE_SIDED_MARKETS = new Set(['player_anytime_td', 'player_goal_scorer_anytime']);
+
+const CLEAN_ALT_TARGETS: Record<string, number[]> = {
+    player_points: [10, 15, 20, 25, 30, 35, 40, 45, 50],
+    player_rebounds: [2, 4, 6, 8, 10, 12, 14, 16],
+    player_assists: [1, 2, 3, 4, 6, 8, 10, 12, 14],
+    player_threes: [1, 2, 3, 4, 5, 6, 7],
+    player_pass_yds: [150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400],
+    player_rush_yds: [20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200],
+    player_reception_yds: [20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200],
+    player_receptions: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+    player_shots: [1, 2, 3, 4, 5],
+    player_shots_on_target: [1, 2, 3, 4, 5],
+    player_anytime_td: [0.5, 1.5, 2.5],
+    player_goal_scorer_anytime: [0.5, 1.5, 2.5],
+};
+
+const BASE_MARKET_MAP: Record<string, string> = {
+    player_points: 'points',
+    player_rebounds: 'rebounds',
+    player_assists: 'assists',
+    player_threes: 'threes',
+    player_pass_yds: 'pass_yds',
+    player_rush_yds: 'rush_yds',
+    player_reception_yds: 'reception_yds',
+    player_pass_tds: 'pass_tds',
+    player_receptions: 'receptions',
+    player_anytime_td: 'anytime_td',
+    player_goal_scorer_anytime: 'goal_scorer_anytime',
+    player_shots_on_target: 'shots_on_target',
+    player_shots: 'shots',
+};
 
 function getMarketDisplayName(marketKey: string, sport: string): string {
     if (sport === 'NBA') {
@@ -334,7 +365,7 @@ export async function POST(request: NextRequest) {
                                 mainPlayerMarketMap.set(baseKey, bucket.main);
                             }
                         }
-                        if (bucket.alts.length > 0 && !mainPlayerMarketMap.has(baseKey)) {
+                        if (bucket.alts.length > 0) {
                             const existing = milestoneCandidateMap.get(baseKey) || [];
                             for (const alt of bucket.alts) {
                                 if (!existing.some((e: any) => e.line === alt.line)) {
@@ -347,14 +378,13 @@ export async function POST(request: NextRequest) {
                 }
             }
 
+            // 1. Bulk `player_props` collection & global `snapshots/player_props`:
+            //    save all main O/U lines + compact fallback milestones ONLY when a player lacks a main line.
             const propsToSave: Array<{ id: string; data: Record<string, any> }> = [];
             for (const prop of mainPlayerMarketMap.values()) {
                 propsToSave.push({ id: prop.id, data: prop });
                 count++;
             }
-
-            // Fallback to milestone rungs ONLY for player+market pairs missing a main Over/Under line
-            // (e.g. EPL shots/assists where books only list 1+/2+ milestones), capped at 2 rungs near even odds
             for (const [baseKey, alts] of milestoneCandidateMap.entries()) {
                 if (mainPlayerMarketMap.has(baseKey)) continue;
                 const ranked = alts
@@ -364,6 +394,50 @@ export async function POST(request: NextRequest) {
                 for (const prop of ranked) {
                     propsToSave.push({ id: prop.id, data: prop });
                     count++;
+                }
+            }
+
+            // 2. Per-game snapshot `snapshots/props_<gameId>` (Option B):
+            //    1 Firestore write per game containing ALL main lines + FULL curated alt ladders!
+            const gameSnapshotProps: any[] = [];
+            const toSnapshotItem = (p: any) => ({
+                id: p.id,
+                gameId: p.gameId,
+                sport: p.sport,
+                matchup: p.matchup,
+                commenceTime: p.commenceTime,
+                playerId: p.playerId,
+                playerName: p.playerName,
+                market: BASE_MARKET_MAP[p.marketKey] || String(p.marketKey || p.market || '').replace(/^player_/, '').toLowerCase(),
+                marketKey: p.marketKey,
+                line: Number(p.line ?? 0),
+                overOdds: Number(p.overOdds ?? 0),
+                underOdds: p.underOdds === null || p.underOdds === undefined ? null : Number(p.underOdds),
+                isAlt: Boolean(p.isAlt),
+                updatedAt: p.updatedAt,
+            });
+
+            for (const prop of mainPlayerMarketMap.values()) {
+                gameSnapshotProps.push(toSnapshotItem(prop));
+            }
+            for (const alts of milestoneCandidateMap.values()) {
+                for (const alt of alts) {
+                    if (alt.overOdds < -500 || alt.overOdds > 750) continue;
+                    const targets = CLEAN_ALT_TARGETS[alt.marketKey];
+                    const keepTarget =
+                        !targets ||
+                        targets.includes(alt.line) ||
+                        (alt.marketKey === 'player_assists' && sport === 'NBA' && targets.includes(alt.line));
+                    if (!keepTarget) continue;
+                    gameSnapshotProps.push(toSnapshotItem(alt));
+                }
+            }
+
+            if (gameSnapshotProps.length > 0 && canSpendFirestore({ writes: 1 })) {
+                try {
+                    await writeGamePropsSnapshot(String(event.id), gameSnapshotProps);
+                } catch (gsErr: any) {
+                    console.warn(`[PLAYER PROPS API] Per-game snapshot write failed for ${event.id}:`, gsErr?.message);
                 }
             }
 

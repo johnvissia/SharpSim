@@ -138,12 +138,12 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                 <Zap className="h-4 w-4 text-white" strokeWidth={2.5} />
               </div>
               <span className="text-[15px] font-bold tracking-tight text-white">
-                Sharp<span
+                Stat<span
                   className={cn(
                     "transition-colors",
                     isRealMoneyMode ? "text-emerald-400" : "text-brand-400"
                   )}
-                >Sim</span>
+                >Loq</span>
               </span>
             </Link>
 
@@ -368,7 +368,12 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
         </header>
       )}
       <main className="mx-auto max-w-[1400px] px-6 py-6">
-        {showNav && <TabInstructionBanner />}
+        {showNav && (
+          <TabInstructionBanner
+            dismissedGuides={userProfile?.dismissedGuides}
+            isProfileLoading={isProfileLoading}
+          />
+        )}
         {content}
       </main>
       <FooterDisclaimer />

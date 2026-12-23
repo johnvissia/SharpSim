@@ -110,33 +110,35 @@ service cloud.firestore {
 
     /**
      * @description Controls access to user profile documents.
-     * Users can create and read their profile, and update general preferences.
-     * Client cannot spoof `isPro`, `membershipTier`, or increase `balance`.
+     * Users can create and read their own profile, and update general preferences.
+     * Client cannot spoof `isPro`, `membershipTier`, `lastCoinCollection`, or inflate `balance`.
      * @path /users/{userId}
      */
     match /users/{userId} {
       allow get: if isOwner(userId) || isAdmin();
-      allow create: if isOwner(userId);
-      allow update: if (isOwner(userId) 
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['isPro', 'membershipTier']))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balance']) || request.resource.data.balance <= resource.data.balance)
+      allow create: if (isOwner(userId)
+        && request.resource.data.uid == userId
+        && (!('isPro' in request.resource.data) || request.resource.data.isPro == false)
+        && (!('membershipTier' in request.resource.data) || request.resource.data.membershipTier == 'Free Tier')
+        && (!('balance' in request.resource.data) || (request.resource.data.balance is number && request.resource.data.balance >= 0 && request.resource.data.balance <= 100))
+      ) || isAdmin();
+      allow update: if (isOwner(userId)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid', 'isPro', 'membershipTier', 'lastCoinCollection']))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balance']) || (request.resource.data.balance is number && request.resource.data.balance >= 0 && request.resource.data.balance <= resource.data.balance))
       ) || isAdmin();
       allow list, delete: if isAdmin();
 
       /**
        * @description Controls access to a user's bets.
-       * Users can only create bets in 'pending' status with positive stakes.
-       * Users CANNOT update bets (grading is performed solely by server-side Admin SDK).
+       * All bet creation, grading, and deletion go strictly through server-side
+       * Admin SDK routes (/api/bets/place, /api/cron/grade-bets, /api/user/delete-bet).
        * @path /users/{userId}/bets/{betId}
        */
       match /bets/{betId} {
         allow get, list: if isOwner(userId) || isAdmin();
-        allow create: if isOwner(userId) 
-          && request.resource.data.status == 'pending'
-          && request.resource.data.stake > 0
-          && request.resource.data.userId == userId;
+        allow create: if isAdmin();
         allow update: if isAdmin();
-        allow delete: if (isOwner(userId) && resource.data.status == 'pending') || isAdmin();
+        allow delete: if isAdmin();
       }
 
       /**

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { db } from '@/lib/firebase';
 import { resilientSetDoc } from '@/lib/firestore-rest';
 
@@ -98,6 +99,10 @@ const MLB_TEAM_DEFAULTS: Record<string, { name: string; rs: number; ra: number; 
 };
 
 export async function POST(request: NextRequest) {
+  const authResult = await verifyApiAuth(request);
+  if (!authResult.authorized) {
+    return authResult.errorResponse!;
+  }
   try {
     console.log('[MLB Ratings] Fetching teams from Firestore...');
     let teams: TeamDoc[] = [];
