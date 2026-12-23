@@ -15,6 +15,7 @@
  * does NOT time out, and NEVER crashes if an external API is rate-limited.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -53,7 +54,102 @@ const ALL_SPORTS_CONFIG = [
 
 const SPORTS_CONFIG = ALL_SPORTS_CONFIG.filter(s => ACTIVE_DAILY_SPORTS.has(s.sport));
 
-async function getAuthToken() {
+function loadServiceAccountCredentials() {
+  // 1. JSON secret (matches nba-sync-and-rate.yml: FIREBASE_SERVICE_ACCOUNT_KEY)
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+  if (rawJson && rawJson.trim()) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: String(parsed.client_email),
+          privateKey: String(parsed.private_key).replace(/\\n/g, '\n'),
+          projectId: parsed.project_id ? String(parsed.project_id) : PROJECT_ID,
+        };
+      }
+    } catch (e) {
+      console.warn('[daily-sync] Could not parse FIREBASE_SERVICE_ACCOUNT_KEY JSON:', e.message);
+    }
+  }
+
+  // 2. Individual env vars (matches .env.local & Vercel env vars)
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL || process.env.FIREBASE_ADMIN_CLIENT_EMAIL || '';
+  let privateKey = process.env.FIREBASE_PRIVATE_KEY || process.env.FIREBASE_ADMIN_PRIVATE_KEY || '';
+  if (privateKey) {
+    if (
+      (privateKey.startsWith('"') && privateKey.endsWith('"')) ||
+      (privateKey.startsWith("'") && privateKey.endsWith("'"))
+    ) {
+      privateKey = privateKey.slice(1, -1);
+    }
+    privateKey = privateKey.replace(/\\n/g, '\n');
+  }
+  if (clientEmail && privateKey) {
+    return { clientEmail, privateKey, projectId: PROJECT_ID };
+  }
+  return null;
+}
+
+function base64UrlEncode(input) {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+async function getServiceAccountAccessToken(creds) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = base64UrlEncode(
+    JSON.stringify({
+      iss: creds.clientEmail,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  );
+  const signingInput = `${header}.${claim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  const signature = signer
+    .sign(creds.privateKey, 'base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  const assertion = `${signingInput}.${signature}`;
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }).toString(),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`OAuth2 token exchange failed: HTTP ${res.status} ${errText}`);
+  }
+  const data = await res.json();
+  if (!data.access_token) throw new Error('OAuth2 token response missing access_token');
+  return data.access_token;
+}
+
+async function getAuthContext() {
+  const creds = loadServiceAccountCredentials();
+  if (creds) {
+    try {
+      const token = await getServiceAccountAccessToken(creds);
+      return { token, isAdmin: true, mode: 'service_account' };
+    } catch (e) {
+      console.warn('[daily-sync] Service account OAuth2 token failed:', e.message);
+    }
+  }
+
+  // Read-only fallback (anonymous auth CANNOT write under hardened admin-only firestore.rules)
   try {
     const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${API_KEY}`, {
       method: 'POST',
@@ -61,10 +157,10 @@ async function getAuthToken() {
       body: JSON.stringify({ returnSecureToken: true })
     });
     const data = await res.json();
-    return data.idToken || null;
+    return { token: data.idToken || null, isAdmin: false, mode: 'anonymous_read_only' };
   } catch (e) {
     console.warn('[daily-sync] Auth token fetch fallback:', e.message);
-    return null;
+    return { token: null, isAdmin: false, mode: 'none' };
   }
 }
 
@@ -584,16 +680,40 @@ async function phase3RunModels(token) {
 // ─────────────────────────────────────────────────────────────────────────────
 // PHASE 4: Publish Single-Document Public Snapshots (1 write each!)
 // ─────────────────────────────────────────────────────────────────────────────
-async function phase4PublishSnapshots(token) {
-  console.log('\n[PHASE 4] 📦 Publishing Single-Document Public Snapshots...');
+async function phase4PublishSnapshots(authCtx, options = {}) {
+  console.log('\n[PHASE 4] 📦 Syncing Props, Grading Bets & Publishing Snapshots...');
   const MAX_BYTES = 900000;
   const results = {};
+  const errors = [];
+  const token = authCtx?.token || null;
+  const isAdmin = Boolean(authCtx?.isAdmin);
 
-  // Optional: If PROD_URL + CRON_SECRET are set, sync player props + grade user bets + rebuild all snapshots
+  // Primary path: call PROD_URL endpoints (which run with server-side Firebase Admin SDK)
   const prodUrl = process.env.PROD_URL;
   const cronSecret = process.env.CRON_SECRET;
   if (prodUrl && cronSecret) {
     const cleanBase = prodUrl.replace(/\/$/, '');
+
+    // If direct REST odds sync was skipped (no service account in CI), trigger /api/force-sync via Admin SDK
+    if (options.needsForceSync) {
+      try {
+        const fsRes = await fetch(`${cleanBase}/api/force-sync`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${cronSecret}` },
+        });
+        if (fsRes.ok) {
+          const fsJson = await fsRes.json();
+          console.log(`  ✓ Synced live odds via /api/force-sync (${fsJson.totalGames ?? 0} game(s))`);
+        } else {
+          const msg = `/api/force-sync returned HTTP ${fsRes.status}`;
+          errors.push(msg);
+          console.warn(`  ⚠️ ${msg}`);
+        }
+      } catch (e) {
+        errors.push(`/api/force-sync: ${e.message}`);
+        console.warn('  ⚠️ /api/force-sync failed:', e.message);
+      }
+    }
 
     // Sync active player props (NBA, NFL, EPL) so props stay fresh twice daily
     for (const sp of ['nba', 'nfl', 'epl']) {
@@ -606,9 +726,13 @@ async function phase4PublishSnapshots(token) {
           const pJson = await pRes.json();
           console.log(`  ✓ Synced ${pJson.count ?? 0} ${sp.toUpperCase()} player props across ${pJson.eventsSynced ?? 0} event(s)`);
         } else {
-          console.warn(`  ⚠️ /api/sync-player-props?sport=${sp} returned HTTP ${pRes.status}`);
+          const errBody = await pRes.text().catch(() => '');
+          const msg = `/api/sync-player-props?sport=${sp} returned HTTP ${pRes.status} ${errBody.slice(0, 200)}`;
+          errors.push(msg);
+          console.warn(`  ⚠️ ${msg}`);
         }
       } catch (e) {
+        errors.push(`/api/sync-player-props?sport=${sp}: ${e.message}`);
         console.warn(`  ⚠️ /api/sync-player-props?sport=${sp} failed:`, e.message);
       }
     }
@@ -622,9 +746,12 @@ async function phase4PublishSnapshots(token) {
         const gradeJson = await gradeRes.json();
         console.log('  ✓ Graded pending user bets via /api/cron/grade-bets:', JSON.stringify(gradeJson));
       } else {
-        console.warn(`  ⚠️ /api/cron/grade-bets returned HTTP ${gradeRes.status}`);
+        const msg = `/api/cron/grade-bets returned HTTP ${gradeRes.status}`;
+        errors.push(msg);
+        console.warn(`  ⚠️ ${msg}`);
       }
     } catch (e) {
+      errors.push(`/api/cron/grade-bets: ${e.message}`);
       console.warn('  ⚠️ /api/cron/grade-bets call failed:', e.message);
     }
 
@@ -636,17 +763,31 @@ async function phase4PublishSnapshots(token) {
       if (res.ok) {
         const json = await res.json();
         console.log('  ✓ Published all snapshots via /api/publish-snapshots:', JSON.stringify(json.results || {}));
-        return json.results || {};
+        return { results: json.results || {}, errors };
       }
-      console.warn(`  ⚠️ /api/publish-snapshots returned HTTP ${res.status}; falling back to REST snapshots.`);
+      const msg = `/api/publish-snapshots returned HTTP ${res.status}`;
+      errors.push(msg);
+      console.warn(`  ⚠️ ${msg}`);
     } catch (e) {
-      console.warn('  ⚠️ /api/publish-snapshots call failed; falling back to REST snapshots:', e.message);
+      errors.push(`/api/publish-snapshots: ${e.message}`);
+      console.warn('  ⚠️ /api/publish-snapshots call failed:', e.message);
+    }
+
+    if (!isAdmin) {
+      return { results, errors };
     }
   } else {
-    console.warn('  ⚠️ PROD_URL and/or CRON_SECRET not set — snapshots/dashboard will NOT be rebuilt by REST fallback, and Firestore rules restrict snapshot writes to Admin SDK.');
+    console.warn('  ⚠️ PROD_URL and/or CRON_SECRET not set — skipping HTTP API sync/publish calls.');
   }
 
-  // Standalone REST publish for model_predictions
+  if (!isAdmin) {
+    const msg = 'No service account credentials available to write snapshots directly to Firestore.';
+    errors.push(msg);
+    console.warn(`  ⚠️ ${msg}`);
+    return { results, errors };
+  }
+
+  // Direct Service-Account REST publish for model_predictions
   try {
     let predictions = await getCollection(token, 'model_predictions', 500, 3);
     predictions.sort((a, b) => new Date(b.startTime || 0).getTime() - new Date(a.startTime || 0).getTime());
@@ -665,10 +806,11 @@ async function phase4PublishSnapshots(token) {
     results.model_predictions = { count: predictions.length, byteSize: payload.byteSize };
     console.log(`  ✓ Published snapshots/model_predictions (${predictions.length} items, ${(payload.byteSize / 1024).toFixed(1)} KB)`);
   } catch (e) {
+    errors.push(`snapshots/model_predictions: ${e.message}`);
     console.warn('  ⚠️ Failed to publish snapshots/model_predictions:', e.message);
   }
 
-  // Standalone REST publish for player_props (active 48h window)
+  // Direct Service-Account REST publish for player_props (active 48h window)
   try {
     const now = Date.now();
     const minIso = new Date(now - 2 * 60 * 60 * 1000).toISOString();
@@ -690,10 +832,11 @@ async function phase4PublishSnapshots(token) {
     results.player_props = { count: props.length, byteSize: payload.byteSize };
     console.log(`  ✓ Published snapshots/player_props (${props.length} items, ${(payload.byteSize / 1024).toFixed(1)} KB)`);
   } catch (e) {
+    errors.push(`snapshots/player_props: ${e.message}`);
     console.warn('  ⚠️ Failed to publish snapshots/player_props:', e.message);
   }
 
-  return results;
+  return { results, errors };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -701,33 +844,62 @@ async function phase4PublishSnapshots(token) {
 // ─────────────────────────────────────────────────────────────────────────────
 async function runDailyMasterSync() {
   const startTime = Date.now();
+  const phaseErrors = [];
   console.log('================================================================');
   console.log('🏆 STATLOQ MASTER DAILY AUTOMATION RUNNER');
   console.log('Time:', new Date().toISOString());
   console.log('================================================================');
 
-  const token = await getAuthToken();
-  if (token) {
-    console.log('🔑 Connected to Firestore REST successfully.');
+  const authCtx = await getAuthContext();
+  const { token, isAdmin, mode } = authCtx;
+  if (isAdmin) {
+    console.log('🔑 Authenticated to Firestore REST with Service Account (Admin write access).');
   } else {
-    console.warn('⚠️ Running without auth token (public/fallback mode).');
+    console.warn(`⚠️ Firestore auth mode is '${mode}' — direct REST writes are blocked by admin-only firestore.rules.`);
+    console.warn('   Add FIREBASE_SERVICE_ACCOUNT_KEY (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) in GitHub Secrets to enable direct Phase 1-3 writes.');
+    console.warn('   Continuing directly to Phase 4 (PROD_URL + CRON_SECRET Admin API sync)...');
   }
 
-  // Step 1: Grade yesterday's games
-  const gradingRes = await phase1GradeAccuracy(token);
+  let gradingRes = { gradedCount: 0, hits: 0, misses: 0 };
+  let oddsRes = { totalOddsGames: 0, remainingCredits: null, bySport: {} };
+  let modelsRes = { totalPredictions: 0, signalsSummary: {} };
+  let needsForceSync = !isAdmin;
 
-  // Step 2: Ingest today's live odds
-  const oddsRes = await phase2IngestOdds(token);
+  // Steps 1-3 require Service Account Admin writes under hardened firestore.rules
+  if (isAdmin) {
+    try {
+      gradingRes = await phase1GradeAccuracy(token);
+    } catch (e) {
+      phaseErrors.push(`Phase 1 (grade accuracy): ${e.message}`);
+      console.error('⚠️ Phase 1 error (continuing):', e.message);
+    }
 
-  // Step 3: Run models & generate clean projections
-  const modelsRes = await phase3RunModels(token);
+    try {
+      oddsRes = await phase2IngestOdds(token);
+    } catch (e) {
+      needsForceSync = true;
+      phaseErrors.push(`Phase 2 (ingest odds): ${e.message}`);
+      console.error('⚠️ Phase 2 error (continuing to Phase 4):', e.message);
+    }
 
-  // Step 4: Publish single-document public snapshots
-  await phase4PublishSnapshots(token);
+    try {
+      modelsRes = await phase3RunModels(token);
+    } catch (e) {
+      phaseErrors.push(`Phase 3 (run models): ${e.message}`);
+      console.error('⚠️ Phase 3 error (continuing to Phase 4):', e.message);
+    }
+  }
+
+  // Step 4: Always run props sync, bet grading & snapshot publish (via PROD_URL Admin SDK or Service Account)
+  const phase4Res = await phase4PublishSnapshots(authCtx, { needsForceSync });
+  if (phase4Res?.errors?.length) {
+    for (const err of phase4Res.errors) phaseErrors.push(`Phase 4: ${err}`);
+  }
 
   const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log('\n================================================================');
-  console.log('🎉 MASTER DAILY SYNC COMPLETE!');
+  console.log(phaseErrors.length === 0 ? '🎉 MASTER DAILY SYNC COMPLETE!' : `⚠️ MASTER DAILY SYNC FINISHED WITH ${phaseErrors.length} ERROR(S)`);
+  console.log(`Auth Mode:             ${mode}`);
   console.log(`Duration:              ${durationSec}s`);
   console.log(`Games Graded:          ${gradingRes.gradedCount} (${gradingRes.hits} Hits / ${gradingRes.misses} Misses)`);
   console.log(`Odds Synced:           ${oddsRes.totalOddsGames} fixtures`);
@@ -741,7 +913,15 @@ async function runDailyMasterSync() {
     console.log(`By Sport:              ${sportSummary}`);
   }
   console.log(`Predictions Generated: ${modelsRes.totalPredictions}`);
+  if (phaseErrors.length > 0) {
+    console.error('Errors:');
+    for (const err of phaseErrors) console.error(`  - ${err}`);
+  }
   console.log('================================================================\n');
+
+  if (phaseErrors.length > 0) {
+    process.exit(1);
+  }
 }
 
 if (require.main === module) {

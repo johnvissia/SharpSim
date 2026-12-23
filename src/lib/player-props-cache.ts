@@ -1,10 +1,9 @@
-import { unstable_cache, revalidateTag } from 'next/cache';
 import { db } from '@/lib/firebase';
 import { assertFirestoreBudget, recordFirestoreUsage } from '@/lib/firestore-quota';
 import { readSnapshot, clearSnapshotMemoryCache } from '@/lib/snapshots';
 
 export const PLAYER_PROPS_CACHE_TAG = 'player-props-upcoming';
-export const PLAYER_PROPS_TTL_SECONDS = 900; // 15 minutes (invalidated automatically on write)
+export const PLAYER_PROPS_TTL_SECONDS = 300; // 5 minutes (matches single-doc snapshot L1 TTL; invalidated on write)
 const MEMORY_TTL_MS = PLAYER_PROPS_TTL_SECONDS * 1000;
 
 export interface CachedPlayerProp {
@@ -116,18 +115,10 @@ async function fetchUpcomingPropsFromFirestore(): Promise<CachedPropsPayload> {
   };
 }
 
-const fetchWithNextCache = unstable_cache(
-  fetchUpcomingPropsFromFirestore,
-  [PLAYER_PROPS_CACHE_TAG],
-  {
-    revalidate: PLAYER_PROPS_TTL_SECONDS,
-    tags: [PLAYER_PROPS_CACHE_TAG],
-  }
-);
-
 /**
- * Fetch upcoming player_props using a shared 5-minute server cache (in-memory + Next.js unstable_cache).
- * Deduplicates concurrent requests and falls back to the last cached payload if Firestore is temporarily unavailable.
+ * Fetch upcoming player_props using a shared 5-minute in-memory server cache backed by the
+ * single-document `snapshots/player_props` doc (1 Firestore read max per refresh).
+ * Avoids Next.js disk `unstable_cache` so stale slates from prior days can never get pinned in memory.
  */
 export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload> {
   const now = Date.now();
@@ -143,7 +134,7 @@ export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload
 
   inFlightPromise = (async () => {
     try {
-      const payload = await fetchWithNextCache();
+      const payload = await fetchUpcomingPropsFromFirestore();
       setMemCache({
         expiresAt: Date.now() + MEMORY_TTL_MS,
         payload,
@@ -169,9 +160,4 @@ export async function getCachedUpcomingPlayerProps(): Promise<CachedPropsPayload
 export function invalidatePlayerPropsCache(): void {
   setMemCache(null);
   clearSnapshotMemoryCache('player_props');
-  try {
-    revalidateTag(PLAYER_PROPS_CACHE_TAG);
-  } catch {
-    // Safe no-op outside Next.js request context
-  }
 }

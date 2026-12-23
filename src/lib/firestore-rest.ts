@@ -145,6 +145,18 @@ export async function getRestCollectionDocs<T = any>(collectionName: string, lim
 
 export async function updateRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
     assertFirestoreBudget({ writes: 1 }, `rest:update:${collectionName}`);
+    if (!authToken && adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).set(data, { merge: true });
+            recordFirestoreUsage({ writes: 1, source: `admin:update:${collectionName}` });
+            adminSdkAvailable = true;
+            return { ok: true, admin: true };
+        } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK updateRestDoc failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
+        }
+    }
     const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
     const fieldPaths: string[] = [];
@@ -181,8 +193,34 @@ export async function batchSetRestDocs(
 ): Promise<void> {
     if (!docs || docs.length === 0) return;
     assertFirestoreBudget({ writes: docs.length }, `rest:batchSet:${collectionName}`);
-    const token = await getFirebaseAuthToken();
     const CHUNK_SIZE = 400;
+
+    // Prefer Firebase Admin SDK so writes succeed under strict admin-only firestore.rules
+    if (adminSdkAvailable !== false) {
+        try {
+            for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
+                const chunk = docs.slice(i, i + CHUNK_SIZE);
+                const batch = db.batch();
+                for (const { id, data } of chunk) {
+                    const sanitized: Record<string, any> = {};
+                    for (const [k, v] of Object.entries(data)) {
+                        if (v !== undefined) sanitized[k] = v;
+                    }
+                    batch.set(db.collection(collectionName).doc(id), sanitized);
+                }
+                await batch.commit();
+                recordFirestoreUsage({ writes: chunk.length, source: `admin:batchSet:${collectionName}` });
+            }
+            adminSdkAvailable = true;
+            return;
+        } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK batchSetRestDocs failed on ${collectionName}, falling back to REST:`, err.message);
+        }
+    }
+
+    const token = await getFirebaseAuthToken();
 
     for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
         const chunk = docs.slice(i, i + CHUNK_SIZE);
@@ -221,6 +259,18 @@ export async function batchSetRestDocs(
 
 export async function setRestDoc(collectionName: string, docId: string, data: Record<string, any>, authToken?: string): Promise<any> {
     assertFirestoreBudget({ writes: 1 }, `rest:set:${collectionName}`);
+    if (!authToken && adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).set(data);
+            recordFirestoreUsage({ writes: 1, source: `admin:set:${collectionName}` });
+            adminSdkAvailable = true;
+            return { ok: true, admin: true };
+        } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK setRestDoc failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
+        }
+    }
     const token = authToken || await getFirebaseAuthToken();
     const fields: Record<string, any> = {};
 
@@ -251,6 +301,18 @@ export async function setRestDoc(collectionName: string, docId: string, data: Re
 
 export async function deleteRestDoc(collectionName: string, docId: string): Promise<boolean> {
     assertFirestoreBudget({ deletes: 1 }, `rest:delete:${collectionName}`);
+    if (adminSdkAvailable !== false) {
+        try {
+            await db.collection(collectionName).doc(docId).delete();
+            recordFirestoreUsage({ deletes: 1, source: `admin:delete:${collectionName}` });
+            adminSdkAvailable = true;
+            return true;
+        } catch (err: any) {
+            if (err?.name === 'FirestoreQuotaBudgetError') throw err;
+            checkAdminSdkFailure(err);
+            console.warn(`[firestore-rest] Admin SDK deleteRestDoc failed on ${collectionName}/${docId}, falling back to REST:`, err.message);
+        }
+    }
     const token = await getFirebaseAuthToken();
     const docPath = `projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${encodeURIComponent(docId)}`;
     const url = `https://firestore.googleapis.com/v1/${docPath}?key=${API_KEY}`;
