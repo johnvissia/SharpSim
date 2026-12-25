@@ -113,6 +113,7 @@ async function getRosterForTeam(sport: string, team: EspnTeamInfo): Promise<Reco
       position: a.position?.abbreviation,
       athleteId: a.id ? String(a.id) : undefined,
       teamAbbr: team.abbr || undefined,
+      teamName: team.name || undefined,
       teamColor: team.color || undefined,
       teamAltColor: team.altColor || undefined,
       teamLogo: team.logo || null,
@@ -191,7 +192,7 @@ async function fetchAthleteGamelog(sport: string, athleteId: string): Promise<an
       const tb = new Date(data.events?.[b.eventId]?.gameDate || 0).getTime();
       return tb - ta;
     })
-    .slice(0, 10);
+    .slice(0, 15);
   const idx = (name: string) => statNames.indexOf(name);
 
   const games = recent

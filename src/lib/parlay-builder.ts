@@ -16,9 +16,21 @@ import {
   type ValueTierLabel,
 } from '@/lib/propValue';
 
-export type HitRateFilter = '5/5' | '4/5+' | '8/10+';
+export type HitRateFilter = '5/5' | '4/5+' | '8/10+' | '9/10+' | 'custom';
+export interface CustomHitRate {
+  minHits: number;
+  windowGames: number;
+}
 export type MarketFilter = 'all' | 'alt_yards' | 'anytime_td' | 'receptions' | 'shots_goals';
 export type PropTypeFilter = 'all' | 'main' | 'alt';
+export type CandidateSortMode = 'ev' | 'hit_rate' | 'odds_desc' | 'odds_asc';
+
+export const CANDIDATE_SORT_OPTIONS: Array<{ value: CandidateSortMode; label: string }> = [
+  { value: 'ev', label: 'EV%' },
+  { value: 'hit_rate', label: 'Hit Rate' },
+  { value: 'odds_desc', label: 'Odds+' },
+  { value: 'odds_asc', label: 'Safest' },
+];
 
 export const PROP_TYPE_OPTIONS: Array<{ value: PropTypeFilter; label: string }> = [
   { value: 'all', label: 'Both' },
@@ -32,9 +44,11 @@ export const MIN_PARLAY_DECIMAL = americanToDecimal(-600); // ~1.1667
 export const TARGET_MULTIPLIER_PRESETS = [2, 3, 5, 10] as const;
 export const LEG_COUNT_OPTIONS = [2, 3, 4, 5, 6] as const;
 export const HIT_RATE_OPTIONS: Array<{ value: HitRateFilter; label: string }> = [
-  { value: '5/5', label: '5 of 5' },
-  { value: '4/5+', label: '4+ of 5' },
-  { value: '8/10+', label: '8+ of 10' },
+  { value: '5/5', label: '5/5' },
+  { value: '4/5+', label: '4/5' },
+  { value: '8/10+', label: '8/10' },
+  { value: '9/10+', label: '9/10' },
+  { value: 'custom', label: 'Custom' },
 ];
 export const MARKET_FILTER_OPTIONS: Array<{ value: MarketFilter; label: string }> = [
   { value: 'all', label: 'All Stats' },
@@ -84,7 +98,7 @@ export interface ParlayCandidate {
 }
 
 export interface ParlayFallbackAction {
-  type: 'relax_hit_rate' | 'adjust_legs';
+  type: 'relax_hit_rate' | 'adjust_legs' | 'allow_same_player';
   label: string;
   nextHitRate?: HitRateFilter;
   nextLegCount?: number;
@@ -137,9 +151,22 @@ export function matchesMarketFilter(marketKey: string, side: 'over' | 'under', f
   return true;
 }
 
+export function getCustomHitStats(
+  candidate: Pick<ParlayCandidate, 'games' | 'marketKey' | 'line' | 'side' | 'isAlt'>,
+  windowGames: number
+): { hits: number; total: number } {
+  const safeWindow = Math.max(1, Math.min(30, Math.floor(windowGames || 10)));
+  const slice = (candidate.games || []).slice(-safeWindow);
+  const hits = slice.filter(g =>
+    didStatHit(getTrendStatValue(g, candidate.marketKey), candidate.line, candidate.side, candidate.isAlt)
+  ).length;
+  return { hits, total: slice.length };
+}
+
 export function meetsHitRateFilter(
-  candidate: Pick<ParlayCandidate, 'l5Hits' | 'l5Total' | 'l10Hits' | 'l10Total'>,
-  filter: HitRateFilter
+  candidate: Pick<ParlayCandidate, 'l5Hits' | 'l5Total' | 'l10Hits' | 'l10Total' | 'games' | 'marketKey' | 'line' | 'side' | 'isAlt'>,
+  filter: HitRateFilter,
+  customHitRate?: CustomHitRate
 ): boolean {
   if (filter === '5/5') {
     return candidate.l5Total >= 5 && candidate.l5Hits === 5;
@@ -149,6 +176,15 @@ export function meetsHitRateFilter(
   }
   if (filter === '8/10+') {
     return candidate.l10Total >= 10 && candidate.l10Hits >= 8;
+  }
+  if (filter === '9/10+') {
+    return candidate.l10Total >= 10 && candidate.l10Hits >= 9;
+  }
+  if (filter === 'custom') {
+    const windowGames = Math.max(1, Math.min(30, Math.floor(customHitRate?.windowGames || 10)));
+    const minHits = Math.max(0, Math.min(windowGames, Math.floor(customHitRate?.minHits || 7)));
+    const { hits, total } = getCustomHitStats(candidate, windowGames);
+    return total >= Math.min(windowGames, minHits) && total >= windowGames && hits >= minHits;
   }
   return false;
 }
@@ -368,14 +404,43 @@ export function buildCandidatePool({
           }
         }
         if (altCandidates.length > 0) {
-          const cleaned = selectCleanAltMilestones(altCandidates, marketKey, game.sport);
-          for (const { item, label } of cleaned) {
+          // Keep ALL real alternate milestone lines (do NOT discard 18+, 8+, 3+/5+/7+/9+ Reb, 5+/7+ Ast, etc.)
+          // Deduplicate by milestone integer so half-point alternates (e.g. 17.5) and integer milestones (18+)
+          // map to one clean row, preferring the best payout odds.
+          const bestByMilestone = new Map<string, LoadedProp>();
+          for (const item of altCandidates) {
+            const isCountOrYards =
+              marketKey === 'points' ||
+              marketKey === 'rebounds' ||
+              marketKey === 'assists' ||
+              marketKey === 'threes' ||
+              marketKey === 'pass_yds' ||
+              marketKey === 'rush_yds' ||
+              marketKey === 'reception_yds' ||
+              marketKey === 'receptions' ||
+              marketKey === 'shots' ||
+              marketKey === 'shots_on_target';
+            const displayNum = isCountOrYards
+              ? Number.isInteger(item.line)
+                ? item.line
+                : Math.floor(item.line) + 1
+              : item.line;
+            const key = String(displayNum);
+            const prev = bestByMilestone.get(key);
+            if (!prev || americanToDecimal(item.overOdds) > americanToDecimal(prev.overOdds)) {
+              bestByMilestone.set(key, item);
+            }
+          }
+          const sortedAlts = Array.from(bestByMilestone.entries())
+            .sort((a, b) => Number(a[0]) - Number(b[0]));
+          for (const [displayKey, item] of sortedAlts) {
+            const label = `${displayKey}+`;
             pushCandidate(
               item.line,
               'over',
               item.overOdds,
               true,
-              label.includes('+') ? label : `Over ${item.line}`,
+              label,
               label
             );
           }
@@ -387,24 +452,38 @@ export function buildCandidatePool({
   return candidates;
 }
 
+function matchesTeamFilter(candidate: ParlayCandidate, selectedTeam?: string | null): boolean {
+  if (!selectedTeam || selectedTeam === 'all') return true;
+  const target = selectedTeam.trim().toUpperCase();
+  const cAbbr = (candidate.meta?.teamAbbr || '').trim().toUpperCase();
+  if (cAbbr && cAbbr === target) return true;
+  const cName = (candidate.meta?.teamName || '').trim().toUpperCase();
+  if (cName && cName === target) return true;
+  return false;
+}
+
 function getCandidatePoolForFilters(
   candidates: ParlayCandidate[],
   hitRateFilter: HitRateFilter,
   selectedGames: string[],
   selectedMarket: MarketFilter,
   propTypeFilter: PropTypeFilter = 'all',
-  minEvPercent?: number
+  minEvPercent?: number,
+  selectedTeam?: string | null,
+  customHitRate?: CustomHitRate
 ): ParlayCandidate[] {
   const gameSet = selectedGames.length > 0 ? new Set(selectedGames) : null;
+  const activeTeam = selectedGames.length === 1 ? selectedTeam : null;
   return candidates.filter(c => {
     if (gameSet && !gameSet.has(c.gameId)) return false;
+    if (!matchesTeamFilter(c, activeTeam)) return false;
     if (propTypeFilter === 'main' && c.isAlt) return false;
     if (propTypeFilter === 'alt' && !c.isAlt) return false;
     // Skip extreme heavy-juice filler legs worse than -600
     if (c.decimalOdds < MIN_PARLAY_DECIMAL) return false;
     if (minEvPercent !== undefined && c.evPercent < minEvPercent) return false;
     if (!matchesMarketFilter(c.marketKey, c.side, selectedMarket)) return false;
-    if (!meetsHitRateFilter(c, hitRateFilter)) return false;
+    if (!meetsHitRateFilter(c, hitRateFilter, customHitRate)) return false;
     return true;
   });
 }
@@ -416,7 +495,8 @@ function getEvScoreNorm(evPercent: number): number {
 function isCompatibleLeg(
   candidate: ParlayCandidate,
   chosen: ParlayCandidate[],
-  singleGameMode: boolean
+  singleGameMode: boolean,
+  requireUniquePlayers = true
 ): boolean {
   for (const existing of chosen) {
     if (existing.id === candidate.id) return false;
@@ -425,8 +505,8 @@ function isCompatibleLeg(
     // (e.g. Shai 25+ Pts with Shai O 31.5 Pts or Shai 30+ Pts)
     if (existing.playerKey === candidate.playerKey && existing.marketKey === candidate.marketKey) return false;
     if (!singleGameMode && existing.gameId === candidate.gameId) return false;
-    // Always avoid putting the exact same player twice in one parlay
-    if (existing.gameId === candidate.gameId && existing.playerKey === candidate.playerKey) return false;
+    // Optional: avoid putting the same player twice in one parlay when Unique Players is on
+    if (requireUniquePlayers && existing.gameId === candidate.gameId && existing.playerKey === candidate.playerKey) return false;
   }
   return true;
 }
@@ -444,6 +524,7 @@ function searchBestCombination({
   legCount,
   targetMultiplier,
   singleGameMode,
+  requireUniquePlayers = true,
   excludeIds,
   preferRandomness = false,
 }: {
@@ -452,6 +533,7 @@ function searchBestCombination({
   legCount: number;
   targetMultiplier: number;
   singleGameMode: boolean;
+  requireUniquePlayers?: boolean;
   excludeIds?: Set<string>;
   preferRandomness?: boolean;
 }): SearchOutcome {
@@ -469,7 +551,7 @@ function searchBestCombination({
   }
 
   // Filter pool to legs compatible with all locked legs
-  const usable = pool.filter(c => isCompatibleLeg(c, lockedLegs, singleGameMode));
+  const usable = pool.filter(c => isCompatibleLeg(c, lockedLegs, singleGameMode, requireUniquePlayers));
   if (usable.length === 0) {
     return {
       legs: [...lockedLegs],
@@ -545,7 +627,7 @@ function searchBestCombination({
           : lockedLog + neededLog * ((step + 1) / remaining);
 
       for (const cand of workingCandidates) {
-        if (!isCompatibleLeg(cand, state.legs, singleGameMode)) continue;
+        if (!isCompatibleLeg(cand, state.legs, singleGameMode, requireUniquePlayers)) continue;
 
         const nextLegs = [...state.legs, cand];
         const nextLogSum = state.logSum + Math.log(cand.decimalOdds);
@@ -555,7 +637,7 @@ function searchBestCombination({
         const randomNoise = preferRandomness ? Math.random() * 0.06 : 0;
         const varietyPenalty = nextExcluded * (stepsLeft === 0 ? 0.14 : 0.08);
         const heavyJuicePenalty = cand.decimalOdds < 1.12 ? 0.18 : 0;
-        const qualityBonus = getEvScoreNorm(cand.evPercent) * 0.18 + cand.hitRateScore * 0.015;
+        const qualityBonus = getEvScoreNorm(cand.evPercent) * 0.06 + cand.hitRateScore * 0.015;
 
         // Deduplicate identical unordered sets
         const sig = nextLegs
@@ -621,7 +703,8 @@ function computeExtremeMultipliers(
   pool: ParlayCandidate[],
   lockedLegs: ParlayCandidate[],
   legCount: number,
-  singleGameMode: boolean
+  singleGameMode: boolean,
+  requireUniquePlayers = true
 ): { maxLegs: number; minDecimal: number; maxDecimal: number } {
   const lockedDecimal = lockedLegs.reduce((acc, l) => acc * l.decimalOdds, 1);
   const remaining = Math.max(0, legCount - lockedLegs.length);
@@ -633,8 +716,8 @@ function computeExtremeMultipliers(
     const chosen: ParlayCandidate[] = [];
     for (const c of sorted) {
       if (chosen.length >= remaining) break;
-      if (!isCompatibleLeg(c, lockedLegs, singleGameMode)) continue;
-      if (!isCompatibleLeg(c, chosen, singleGameMode)) continue;
+      if (!isCompatibleLeg(c, lockedLegs, singleGameMode, requireUniquePlayers)) continue;
+      if (!isCompatibleLeg(c, chosen, singleGameMode, requireUniquePlayers)) continue;
       chosen.push(c);
     }
     return chosen;
@@ -657,22 +740,38 @@ export function getQualifyingCandidates(
   hitRateFilter: HitRateFilter,
   selectedGames: string[],
   selectedMarket: MarketFilter,
-  propTypeFilter: PropTypeFilter = 'all'
+  propTypeFilter: PropTypeFilter = 'all',
+  sortBy: CandidateSortMode = 'ev',
+  selectedTeam?: string | null,
+  customHitRate?: CustomHitRate
 ): ParlayCandidate[] {
-  const nonPoor = getCandidatePoolForFilters(
+  // Show ALL qualifying props (including lower-odds -400/-500 alt lines), sorted by EV% by default
+  const pool = getCandidatePoolForFilters(
     candidates,
     hitRateFilter,
     selectedGames,
     selectedMarket,
     propTypeFilter,
-    EV_THRESHOLD_FAIR_FLOOR
+    undefined,
+    selectedTeam,
+    customHitRate
   );
-  const pool =
-    nonPoor.length > 0
-      ? nonPoor
-      : getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket, propTypeFilter);
 
   return pool.sort((a, b) => {
+    if (sortBy === 'hit_rate') {
+      if (Math.abs(b.hitRateScore - a.hitRateScore) > 0.0001) return b.hitRateScore - a.hitRateScore;
+      if (Math.abs(b.evPercent - a.evPercent) > 0.05) return b.evPercent - a.evPercent;
+      return b.decimalOdds - a.decimalOdds;
+    }
+    if (sortBy === 'odds_desc') {
+      if (Math.abs(b.decimalOdds - a.decimalOdds) > 0.001) return b.decimalOdds - a.decimalOdds;
+      return b.evPercent - a.evPercent;
+    }
+    if (sortBy === 'odds_asc') {
+      if (Math.abs(a.decimalOdds - b.decimalOdds) > 0.001) return a.decimalOdds - b.decimalOdds;
+      return b.evPercent - a.evPercent;
+    }
+    // Default: 'ev' (highest Expected Value first)
     if (Math.abs(b.evPercent - a.evPercent) > 0.05) return b.evPercent - a.evPercent;
     if (b.hitRateScore !== a.hitRateScore) return b.hitRateScore - a.hitRateScore;
     return b.decimalOdds - a.decimalOdds;
@@ -684,25 +783,31 @@ export function matchTrendParlay({
   targetMultiplier,
   legCount,
   hitRateFilter,
+  customHitRate,
   selectedGames,
   selectedMarket,
   propTypeFilter = 'all',
+  selectedTeam = null,
   lockedLegs = [],
   excludeIds,
   preferRandomness = false,
   allowSameGame = false,
+  requireUniquePlayers = true,
 }: {
   candidates: ParlayCandidate[];
   targetMultiplier: number;
   legCount: number;
   hitRateFilter: HitRateFilter;
+  customHitRate?: CustomHitRate;
   selectedGames: string[];
   selectedMarket: MarketFilter;
   propTypeFilter?: PropTypeFilter;
+  selectedTeam?: string | null;
   lockedLegs?: ParlayCandidate[];
   excludeIds?: Set<string>;
   preferRandomness?: boolean;
   allowSameGame?: boolean;
+  requireUniquePlayers?: boolean;
 }): ParlayMatchResult {
   const safeTarget = Math.max(1.1, Number.isFinite(targetMultiplier) ? targetMultiplier : 2);
   const clampedLocked = lockedLegs.slice(0, legCount);
@@ -713,7 +818,9 @@ export function matchTrendParlay({
     selectedGames,
     selectedMarket,
     propTypeFilter,
-    EV_THRESHOLD_GOOD
+    EV_THRESHOLD_GOOD,
+    selectedTeam,
+    customHitRate
   );
   const nonPoorPool = getCandidatePoolForFilters(
     candidates,
@@ -721,14 +828,19 @@ export function matchTrendParlay({
     selectedGames,
     selectedMarket,
     propTypeFilter,
-    EV_THRESHOLD_FAIR_FLOOR
+    EV_THRESHOLD_FAIR_FLOOR,
+    selectedTeam,
+    customHitRate
   );
   const fullPool = getCandidatePoolForFilters(
     candidates,
     hitRateFilter,
     selectedGames,
     selectedMarket,
-    propTypeFilter
+    propTypeFilter,
+    undefined,
+    selectedTeam,
+    customHitRate
   );
 
   const runWithPool = (activePool: ParlayCandidate[]) => {
@@ -745,6 +857,7 @@ export function matchTrendParlay({
       legCount,
       targetMultiplier: safeTarget,
       singleGameMode: sgMode,
+      requireUniquePlayers,
       excludeIds,
       preferRandomness,
     });
@@ -763,7 +876,7 @@ export function matchTrendParlay({
       fairRun.out.legs.length > selectedRun.out.legs.length ||
       (fairRun.out.legs.length === legCount &&
         (fairRun.out.withinTolerance ||
-          (!selectedRun.out.withinTolerance && fairRun.out.relativeError < selectedRun.out.relativeError - 0.02)));
+          (!selectedRun.out.withinTolerance && fairRun.out.relativeError < selectedRun.out.relativeError - 0.005)));
     if (fairImproves || selectedRun.out.legs.length === 0) {
       selectedRun = fairRun;
       evMode = 'exclude_poor';
@@ -771,13 +884,22 @@ export function matchTrendParlay({
     }
   }
 
-  // 3. Last-resort fallback if filtering out Poor Value leaves fewer than requested legs
-  if (selectedRun.out.legs.length < legCount && fullPool.length > nonPoorPool.length) {
+  // 3. Fallback to full pool (including lower-odds -350 to -600 alt lines) whenever
+  //    strict/fair EV pools cannot hit the requested leg count OR target multiplier tolerance.
+  if (
+    (!selectedRun.out.withinTolerance || selectedRun.out.legs.length < legCount) &&
+    fullPool.length > 0
+  ) {
     const allRun = runWithPool(fullPool);
-    if (allRun.out.legs.length > selectedRun.out.legs.length) {
+    const fullImproves =
+      allRun.out.legs.length > selectedRun.out.legs.length ||
+      (allRun.out.legs.length === legCount &&
+        (allRun.out.withinTolerance ||
+          (!selectedRun.out.withinTolerance && allRun.out.relativeError < selectedRun.out.relativeError - 0.005)));
+    if (fullImproves) {
       selectedRun = allRun;
       evMode = 'all';
-      evRelaxedNote = 'Limited +EV spots for these filters — showing closest available legs.';
+      evRelaxedNote = 'Included lower alternate lines to match your target payout.';
     }
   }
 
@@ -793,16 +915,22 @@ export function matchTrendParlay({
   let fallbackReason: string | null = null;
 
   if (!outcome.withinTolerance || outcome.legs.length < legCount) {
-    const extremes = computeExtremeMultipliers(pool, clampedLocked, legCount, singleGameMode);
+    const trueMinPool = fullPool.length > 0 ? fullPool : pool;
+    const extremes = computeExtremeMultipliers(trueMinPool, clampedLocked, legCount, singleGameMode, requireUniquePlayers);
     const marketLabel =
       MARKET_FILTER_OPTIONS.find(m => m.value === selectedMarket)?.label || 'selected market';
-    const hitLabel = HIT_RATE_OPTIONS.find(h => h.value === hitRateFilter)?.label || hitRateFilter;
+    const hitLabel =
+      hitRateFilter === 'custom' && customHitRate
+        ? `${customHitRate.minHits}/${customHitRate.windowGames}`
+        : HIT_RATE_OPTIONS.find(h => h.value === hitRateFilter)?.label || hitRateFilter;
 
     if (pool.length === 0) {
       fallbackReason = `No ${hitLabel} ${selectedMarket === 'all' ? '' : `${marketLabel} `}props match the current filters.`;
     } else if (outcome.legs.length < legCount) {
       fallbackReason = singleGameMode
-        ? `Only ${outcome.legs.length} unique player${outcome.legs.length === 1 ? '' : 's'} hit ${hitLabel} in this game (requested ${legCount} legs).`
+        ? requireUniquePlayers
+          ? `Only ${outcome.legs.length} unique player${outcome.legs.length === 1 ? '' : 's'} hit ${hitLabel} with these filters (requested ${legCount} legs).`
+          : `Only ${outcome.legs.length} qualifying prop${outcome.legs.length === 1 ? '' : 's'} hit ${hitLabel} with these filters (requested ${legCount} legs).`
         : `Only ${distinctGames.size} game${distinctGames.size === 1 ? ' has' : 's have'} qualifying ${hitLabel} legs (max 1 leg per game, requested ${legCount}).`;
     } else if (extremes.minDecimal > safeTarget * (1 + TOLERANCE_RATIO)) {
       fallbackReason = `Lowest ${legCount}-leg ${hitLabel} ${selectedMarket === 'all' ? 'combo' : marketLabel} is ${extremes.minDecimal.toFixed(2)}x — above your ${safeTarget.toFixed(2)}x target.`;
@@ -810,6 +938,25 @@ export function matchTrendParlay({
       fallbackReason = `Highest ${legCount}-leg ${hitLabel} ${selectedMarket === 'all' ? 'combo' : marketLabel} reaches ${extremes.maxDecimal.toFixed(2)}x — below your ${safeTarget.toFixed(2)}x target.`;
     } else {
       fallbackReason = `Closest ${legCount}-leg ${hitLabel} combo is ${outcome.combinedDecimal.toFixed(2)}x (outside ±15% of ${safeTarget.toFixed(2)}x).`;
+    }
+
+    // One-click fallback #0: allow stacking multiple stat props from the same player
+    if (requireUniquePlayers && singleGameMode && outcome.legs.length < legCount) {
+      const samePlayerOutcome = searchBestCombination({
+        pool,
+        lockedLegs: clampedLocked,
+        legCount,
+        targetMultiplier: safeTarget,
+        singleGameMode,
+        requireUniquePlayers: false,
+      });
+      if (samePlayerOutcome.legs.length > outcome.legs.length) {
+        fallbackActions.push({
+          type: 'allow_same_player',
+          label: `Allow Same Player (${samePlayerOutcome.combinedDecimal.toFixed(2)}x)`,
+          projectedMultiplier: samePlayerOutcome.combinedDecimal,
+        });
+      }
     }
 
     // One-click fallback #1: relax hit rate to 4/5+ (still avoiding Poor Value when possible)
@@ -820,18 +967,20 @@ export function matchTrendParlay({
         selectedGames,
         selectedMarket,
         propTypeFilter,
-        EV_THRESHOLD_FAIR_FLOOR
+        EV_THRESHOLD_FAIR_FLOOR,
+        selectedTeam
       );
       const relaxedPool =
         relaxedNonPoor.length >= legCount
           ? relaxedNonPoor
-          : getCandidatePoolForFilters(candidates, '4/5+', selectedGames, selectedMarket, propTypeFilter);
+          : getCandidatePoolForFilters(candidates, '4/5+', selectedGames, selectedMarket, propTypeFilter, undefined, selectedTeam);
       const relaxedOutcome = searchBestCombination({
         pool: relaxedPool,
         lockedLegs: clampedLocked,
         legCount,
         targetMultiplier: safeTarget,
         singleGameMode,
+        requireUniquePlayers,
       });
       if (
         relaxedOutcome.legs.length === legCount &&
@@ -858,6 +1007,7 @@ export function matchTrendParlay({
         legCount: count,
         targetMultiplier: safeTarget,
         singleGameMode,
+        requireUniquePlayers,
       });
       if (altOutcome.legs.length !== count) continue;
       if (
@@ -911,22 +1061,28 @@ export function swapSingleLeg({
   legIndex,
   targetMultiplier,
   hitRateFilter,
+  customHitRate,
   selectedGames,
   selectedMarket,
   propTypeFilter = 'all',
+  selectedTeam = null,
   recentlySeenIds,
   allowSameGame = false,
+  requireUniquePlayers = true,
 }: {
   candidates: ParlayCandidate[];
   currentLegs: ParlayCandidate[];
   legIndex: number;
   targetMultiplier: number;
   hitRateFilter: HitRateFilter;
+  customHitRate?: CustomHitRate;
   selectedGames: string[];
   selectedMarket: MarketFilter;
   propTypeFilter?: PropTypeFilter;
+  selectedTeam?: string | null;
   recentlySeenIds?: Set<string>;
   allowSameGame?: boolean;
+  requireUniquePlayers?: boolean;
 }): ParlayCandidate | null {
   const legToSwap = currentLegs[legIndex];
   if (!legToSwap) return null;
@@ -938,11 +1094,14 @@ export function swapSingleLeg({
     selectedGames,
     selectedMarket,
     propTypeFilter,
-    EV_THRESHOLD_FAIR_FLOOR
+    EV_THRESHOLD_FAIR_FLOOR,
+    selectedTeam,
+    customHitRate
   );
-  const allPool = getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket, propTypeFilter);
+  const allPool = getCandidatePoolForFilters(candidates, hitRateFilter, selectedGames, selectedMarket, propTypeFilter, undefined, selectedTeam, customHitRate);
+  // In `swapSingleLeg`, include allPool (alt lines) when needed so swaps can hit target multiplier
   const pool =
-    nonPoorPool.length > 0
+    nonPoorPool.length >= currentLegs.length * 2
       ? nonPoorPool
       : allPool;
   const distinctGames = new Set(pool.map(c => c.gameId));
@@ -955,9 +1114,9 @@ export function swapSingleLeg({
   const idealDecimal = Math.max(1.05, targetMultiplier / Math.max(1, otherDecimal));
   const idealLog = Math.log(idealDecimal);
 
-  let valid = pool.filter(c => c.id !== legToSwap.id && isCompatibleLeg(c, otherLegs, singleGameMode));
+  let valid = pool.filter(c => c.id !== legToSwap.id && isCompatibleLeg(c, otherLegs, singleGameMode, requireUniquePlayers));
   if (valid.length === 0 && pool !== allPool) {
-    valid = allPool.filter(c => c.id !== legToSwap.id && isCompatibleLeg(c, otherLegs, singleGameMode));
+    valid = allPool.filter(c => c.id !== legToSwap.id && isCompatibleLeg(c, otherLegs, singleGameMode, requireUniquePlayers));
   }
   if (valid.length === 0) return null;
 

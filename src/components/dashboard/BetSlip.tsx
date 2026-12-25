@@ -49,17 +49,22 @@ export function BetSlip() {
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
 
-  // On mount, position the slip at the bottom-right corner.
+  const hasPositionedRef = useRef(false);
+
+  // Position the slip at the bottom-right corner whenever it first opens from empty.
   useEffect(() => {
-    if (slipRef.current) {
+    if (picks.length > 0 && slipRef.current && !hasPositionedRef.current) {
       const { innerWidth, innerHeight } = window;
       const { offsetWidth, offsetHeight } = slipRef.current;
       setPosition({
-        x: innerWidth - offsetWidth - 20,
-        y: innerHeight - offsetHeight - 20,
+        x: Math.max(16, innerWidth - offsetWidth - 20),
+        y: Math.max(16, innerHeight - offsetHeight - 20),
       });
+      hasPositionedRef.current = true;
+    } else if (picks.length === 0) {
+      hasPositionedRef.current = false;
     }
-  }, []);
+  }, [picks.length]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     // Only allow dragging from the header, not on buttons inside it

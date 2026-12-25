@@ -157,8 +157,8 @@ export function selectCleanAltMilestones<T extends { line: number; overOdds: num
     targets = [2, 4, 6, 8, 10, 12, 14, 16, 18];
     maxDelta = 0.75; // match 3.5->4, 5.5->6, 7.5->8, etc.
   } else if (mk === 'assists' && sport === 'NBA') {
-    targets = [2, 4, 6, 8, 10, 12, 14];
-    maxDelta = 0.75; // match 1.5->2, 3.5->4, 5.5->6, etc.
+    targets = [1, 2, 3, 4, 6, 8, 10, 12, 14];
+    maxDelta = 0.6; // match 0.5->1, 1.5->2, 2.5->3, 3.5->4, 5.5->6, etc.
   } else if (mk === 'threes') {
     targets = [1, 2, 3, 4, 5, 6, 7];
     maxDelta = 0.6; // match 0.5->1, 1.5->2, 2.5->3, etc.

@@ -1,4 +1,5 @@
 import { normalizePlayerName, normalizeMarketKey, type ActivePropSport } from '@/lib/prop-utils';
+import { teamNameMap } from '@/lib/team-names';
 
 export interface GameTile {
   id: string;
@@ -30,6 +31,7 @@ export interface PlayerMeta {
   position?: string;
   athleteId?: string;
   teamAbbr?: string;
+  teamName?: string;
   teamColor?: string;
   teamAltColor?: string;
   teamLogo?: string | null;
@@ -293,4 +295,61 @@ export function getTeamAbbrev(teamName: string): string {
   if (parts.length === 1) return parts[0].slice(0, 3).toUpperCase();
   const last = parts[parts.length - 1];
   return last.slice(0, 3).toUpperCase();
+}
+
+const TEAM_CITY_OVERRIDES: Record<string, string> = {
+  'Philadelphia Eagles': 'Philly',
+  'Philadelphia 76ers': 'Philly',
+  'Philadelphia Flyers': 'Philly',
+  'Philadelphia Phillies': 'Philly',
+  'Los Angeles Chargers': 'LA Chargers',
+  'Los Angeles Rams': 'LA Rams',
+  'Los Angeles Lakers': 'LA Lakers',
+  'Los Angeles Clippers': 'LA Clippers',
+  'New York Giants': 'NY Giants',
+  'New York Jets': 'NY Jets',
+  'New York Knicks': 'New York',
+  'Manchester City': 'Man City',
+  'Manchester United': 'Man United',
+  'Wolverhampton Wanderers': 'Wolves',
+  'Brighton & Hove Albion': 'Brighton',
+  'Brighton and Hove Albion': 'Brighton',
+  'Tottenham Hotspur': 'Tottenham',
+  'West Ham United': 'West Ham',
+  'Newcastle United': 'Newcastle',
+  'Nottingham Forest': 'Nottingham',
+  'AFC Bournemouth': 'Bournemouth',
+  'Leeds United': 'Leeds',
+  'Leicester City': 'Leicester',
+  'Ipswich Town': 'Ipswich',
+  'Portland Trail Blazers': 'Portland',
+  'Boston Red Sox': 'Boston',
+  'Chicago White Sox': 'Chicago',
+  'Toronto Blue Jays': 'Toronto',
+  'Golden State Warriors': 'Golden State',
+  'San Francisco 49ers': 'San Francisco',
+  'New England Patriots': 'New England',
+  'New Orleans Saints': 'New Orleans',
+  'New Orleans Pelicans': 'New Orleans',
+  'Oklahoma City Thunder': 'Oklahoma City',
+  'Green Bay Packers': 'Green Bay',
+  'Kansas City Chiefs': 'Kansas City',
+  'Las Vegas Raiders': 'Las Vegas',
+  'San Antonio Spurs': 'San Antonio',
+  'Tampa Bay Buccaneers': 'Tampa Bay',
+};
+
+const TEAM_MASCOTS_RE =
+  /\s+(Cardinals|Falcons|Ravens|Bills|Panthers|Bears|Bengals|Browns|Cowboys|Broncos|Lions|Packers|Texans|Colts|Jaguars|Chiefs|Raiders|Chargers|Rams|Dolphins|Vikings|Patriots|Saints|Giants|Jets|Eagles|Steelers|49ers|Seahawks|Buccaneers|Titans|Commanders|Hawks|Celtics|Nets|Hornets|Bulls|Cavaliers|Mavericks|Nuggets|Pistons|Warriors|Rockets|Pacers|Clippers|Lakers|Grizzlies|Heat|Bucks|Timberwolves|Pelicans|Knicks|Thunder|Magic|76ers|Sixers|Suns|Trail Blazers|Blazers|Kings|Spurs|Raptors|Jazz|Wizards|United|City|Hotspur|Wanderers|Albion|Town|Forest)$/i;
+
+export function getTeamCityName(teamName: string): string {
+  const raw = (teamName || '').trim();
+  if (!raw) return '';
+  const canonical = teamNameMap[raw] || teamNameMap[raw.toUpperCase()] || raw;
+  if (TEAM_CITY_OVERRIDES[canonical]) return TEAM_CITY_OVERRIDES[canonical];
+  if (TEAM_CITY_OVERRIDES[raw]) return TEAM_CITY_OVERRIDES[raw];
+  const stripped = canonical.replace(TEAM_MASCOTS_RE, '').trim();
+  if (!stripped) return canonical;
+  if (stripped === 'Philadelphia') return 'Philly';
+  return stripped;
 }

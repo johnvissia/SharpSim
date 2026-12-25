@@ -202,20 +202,6 @@ export default function MyPicksPage() {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center bg-[#0f121b] border border-slate-800 rounded-lg p-0.5">
-            <Link
-              href="/my-picks"
-              className="px-3 py-1 rounded-md text-xs font-semibold bg-indigo-600 text-white"
-            >
-              Picks
-            </Link>
-            <Link
-              href="/stats"
-              className="px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition-colors"
-            >
-              Stats
-            </Link>
-          </div>
           <span
             className={cn(
               "text-xs inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium",

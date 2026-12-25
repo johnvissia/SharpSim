@@ -188,7 +188,12 @@ export async function GET(request: NextRequest) {
                 if (game.sport === 'UCL' || game.sport === 'EPL') endpoint = `/api/predict-soccer?home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&league=${game.sport}`;
 
                 try {
-                    const predRes = await fetch(`${baseUrl}${endpoint}`);
+                    const internalHeaders: Record<string, string> = process.env.CRON_SECRET
+                        ? { Authorization: `Bearer ${process.env.CRON_SECRET}` }
+                        : request.headers.get('Authorization')
+                          ? { Authorization: request.headers.get('Authorization')! }
+                          : {};
+                    const predRes = await fetch(`${baseUrl}${endpoint}`, { headers: internalHeaders });
                     const predJson = await predRes.json();
 
                     const prediction = predJson.prediction || (predJson.modelPick ? {

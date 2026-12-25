@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { GameCard } from '@/components/dashboard/game-card';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser } from '@/firebase';
+import { useProAccess } from '@/hooks/use-pro-access';
 import {
   collection,
   doc,
@@ -215,14 +216,15 @@ function persistUserMeta(meta: ClientUserMetaCache): void {
   }
 }
 
-async function fetchDashboardGamesCached(): Promise<ClientDashboardCache> {
-  if (clientDashboardInFlight) return clientDashboardInFlight.then(games => ({
+async function fetchDashboardGamesCached(idToken?: string | null): Promise<ClientDashboardCache> {
+  if (!idToken && clientDashboardInFlight) return clientDashboardInFlight.then(games => ({
     games,
     fetchedAt: clientDashboardCache?.fetchedAt || Date.now(),
     serverCachedAt: clientDashboardCache?.serverCachedAt,
   }));
 
-  const req = fetch('/api/dashboard', { cache: 'no-store' })
+  const headers: Record<string, string> = idToken ? { Authorization: `Bearer ${idToken}` } : {};
+  const req = fetch('/api/dashboard', { cache: 'no-store', headers })
     .then(async res => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -233,13 +235,18 @@ async function fetchDashboardGamesCached(): Promise<ClientDashboardCache> {
         fetchedAt: Date.now(),
         serverCachedAt: typeof data?.cachedAt === 'string' ? data.cachedAt : undefined,
       };
-      persistDashboardCache(cache);
+      // Only persist the public (non-Pro) payload in shared browser localStorage
+      if (!idToken) {
+        persistDashboardCache(cache);
+      } else {
+        clientDashboardCache = cache;
+      }
       return games;
     })
     .finally(() => {
-      clientDashboardInFlight = null;
+      if (!idToken) clientDashboardInFlight = null;
     });
-  clientDashboardInFlight = req;
+  if (!idToken) clientDashboardInFlight = req;
   const games = await req;
   return {
     games,
@@ -306,6 +313,7 @@ export default function DashboardPage() {
 
   const firestore = useFirestore();
   const { user, isUserLoading } = useUser();
+  const { isPro } = useProAccess();
   const router = useRouter();
   const { toast } = useToast();
 
@@ -373,7 +381,9 @@ export default function DashboardPage() {
       setIsLoadingGames(true);
     }
 
-    fetchDashboardGamesCached()
+    // When verified Pro, fetch with ID token so server returns `modelPrediction`
+    (isPro && user ? user.getIdToken().catch(() => null) : Promise.resolve(null))
+      .then(token => fetchDashboardGamesCached(token))
       .then(cache => {
         if (!cancelled) {
           setMergedGames(cache.games);
@@ -392,12 +402,32 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isPro, user]);
+
+  // If user becomes verified Pro while viewing cached public slate, fetch Pro payload once
+  useEffect(() => {
+    if (!isPro || !user) return;
+    let cancelled = false;
+    user
+      .getIdToken()
+      .then(token => fetchDashboardGamesCached(token))
+      .then(cache => {
+        if (!cancelled) {
+          setMergedGames(cache.games);
+          setServerCachedAt(cache.serverCachedAt);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isPro, user]);
 
   const handleManualRefresh = () => {
     if (isRefreshingGames) return;
     setIsRefreshingGames(true);
-    fetchDashboardGamesCached()
+    (isPro && user ? user.getIdToken().catch(() => null) : Promise.resolve(null))
+      .then(token => fetchDashboardGamesCached(token))
       .then(cache => {
         setMergedGames(cache.games);
         setServerCachedAt(cache.serverCachedAt);
@@ -611,8 +641,13 @@ export default function DashboardPage() {
       if (!groups[game.sport]) groups[game.sport] = [];
       groups[game.sport].push(game);
     });
-    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [filteredAndSortedGames]);
+    return Object.entries(groups).sort(([a], [b]) => {
+      const aFav = favoriteLeagues.includes(a);
+      const bFav = favoriteLeagues.includes(b);
+      if (aFav !== bFav) return aFav ? -1 : 1;
+      return a.localeCompare(b);
+    });
+  }, [filteredAndSortedGames, favoriteLeagues]);
 
   useEffect(() => {
     if (selectedGame) {
@@ -650,7 +685,7 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => setSelectedCategory(sport)}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-                      !isSpecial ? 'group-hover:pr-6' : ''
+                      !isSpecial ? (isFav ? 'pr-6' : 'group-hover:pr-6') : ''
                     } ${
                       isSelected
                         ? 'bg-indigo-600 text-white'
@@ -658,16 +693,6 @@ export default function DashboardPage() {
                     }`}
                   >
                     <span>{sport}</span>
-                    {sport === 'Favorites' &&
-                      (favoriteLeagues.length > 0 || favoriteTeams.length > 0) && (
-                        <span
-                          className={`text-[10px] font-mono tabular-nums ${
-                            isSelected ? 'text-indigo-200' : 'text-slate-500'
-                          }`}
-                        >
-                          {favoriteLeagues.length + favoriteTeams.length}
-                        </span>
-                      )}
                   </button>
                   {!isSpecial && (
                     <button
@@ -699,16 +724,12 @@ export default function DashboardPage() {
           {/* Compact Inline Segmented Date Switcher + Lines Freshness Indicator */}
           <div className="flex items-center gap-2 shrink-0">
             {serverCachedAt && (
-              <button
-                type="button"
-                onClick={handleManualRefresh}
-                disabled={isRefreshingGames}
-                title={`Lines updated ${new Date(serverCachedAt).toLocaleString()} — click to refresh`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-800 bg-slate-900/80 text-[11px] text-slate-400 hover:text-slate-200 hover:border-slate-700 transition-colors disabled:opacity-60 whitespace-nowrap tabular-nums"
+              <span
+                title={`Lines updated ${new Date(serverCachedAt).toLocaleString()}`}
+                className="text-[11px] text-slate-500 whitespace-nowrap tabular-nums px-1"
               >
-                <RefreshCw className={`w-3 h-3 ${isRefreshingGames ? 'animate-spin' : ''}`} />
-                <span>Lines {formatRelativeAge(serverCachedAt)}</span>
-              </button>
+                Lines {formatRelativeAge(serverCachedAt)}
+              </span>
             )}
             <div className="inline-flex items-center gap-0.5 bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit shrink-0">
               {dateOptions.map(opt => (
@@ -759,7 +780,7 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => setSelectedSoccerLeague(league)}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      league !== 'All' ? 'group-hover:pr-6' : ''
+                      league !== 'All' ? (isFav ? 'pr-6' : 'group-hover:pr-6') : ''
                     } ${
                       isSelected
                         ? 'bg-indigo-600 text-white'

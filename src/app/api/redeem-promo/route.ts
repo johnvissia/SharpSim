@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db, auth } from '@/lib/firebase';
 import { FieldValue } from 'firebase-admin/firestore';
+import { clearServerProCache } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +33,7 @@ export async function POST(request: NextRequest) {
         membershipTier: 'Free Tier',
         updatedAt: FieldValue.serverTimestamp(),
       });
+      clearServerProCache(uid);
       return NextResponse.json({ success: true, message: 'Membership canceled successfully.' });
     }
 
@@ -104,7 +106,7 @@ export async function POST(request: NextRequest) {
             userRef,
             {
               isPro: true,
-              membershipTier: 'Sharp Elite',
+              membershipTier: 'Stat Elite',
               updatedAt: FieldValue.serverTimestamp(),
             },
             { merge: true }
@@ -117,11 +119,13 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ success: false, error: result.error }, { status: 400 });
         }
 
+        clearServerProCache(uid);
+
         return NextResponse.json({
           success: true,
           message: result.alreadyPro
-            ? 'Your account already has Sharp Elite access.'
-            : 'Promo code applied! Welcome to Sharp Elite.',
+            ? 'Your account already has Stat Elite access.'
+            : 'Promo code applied! Welcome to Stat Elite.',
         });
       }
 

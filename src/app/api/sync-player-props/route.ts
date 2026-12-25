@@ -422,13 +422,15 @@ export async function POST(request: NextRequest) {
             }
             for (const alts of milestoneCandidateMap.values()) {
                 for (const alt of alts) {
-                    if (alt.overOdds < -500 || alt.overOdds > 750) continue;
-                    const targets = CLEAN_ALT_TARGETS[alt.marketKey];
-                    const keepTarget =
-                        !targets ||
-                        targets.includes(alt.line) ||
-                        (alt.marketKey === 'player_assists' && sport === 'NBA' && targets.includes(alt.line));
-                    if (!keepTarget) continue;
+                    if (alt.overOdds < -600 || alt.overOdds > 750) continue;
+                    // Keep EVERY real sportsbook alternate milestone between -600 and +600
+                    // (e.g. 18+ Pts, 8+ Pts, 3+/5+/7+/9+ Reb, 5+/7+ Ast) so Parlay Builder can
+                    // always hit lower target multipliers like 2x in 3-4 legs across every game.
+                    // Only filter extreme longshots (+601..+750) to clean round milestones.
+                    if (alt.overOdds > 600) {
+                        const targets = CLEAN_ALT_TARGETS[alt.marketKey];
+                        if (targets && !targets.includes(alt.line)) continue;
+                    }
                     gameSnapshotProps.push(toSnapshotItem(alt));
                 }
             }

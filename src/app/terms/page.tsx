@@ -66,7 +66,7 @@ export default function TermsPage() {
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-white">5. Subscriptions &amp; Promo Codes</h2>
           <p>
-            Certain advanced analytical features are accessible via Sharp Elite memberships or promotional codes. Promotional codes are non-transferable, subject to usage limits, and may be modified or revoked at any time.
+            Certain advanced analytical features are accessible via Stat Elite memberships or promotional codes. Promotional codes are non-transferable, subject to usage limits, and may be modified or revoked at any time.
           </p>
         </section>
 

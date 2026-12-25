@@ -19,10 +19,6 @@ export async function validatePromoCode(firestore: any, rawCode: string) {
     return { valid: false, message: 'Please enter a promo code.' };
   }
 
-  if (code === 'JOHN' || code === 'SHARPPRO') {
-    return { valid: true, message: null };
-  }
-
   try {
     const promoCol = collection(firestore, 'promoCodes');
     const q = query(promoCol, where('code', '==', code), where('active', '==', true));

@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, ChevronRight, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
 import { GameDetailSheet } from '@/components/dashboard/GameDetailSheet';
+import { useProAccess } from '@/hooks/use-pro-access';
 
 interface PredictionData {
     matchup: string;
@@ -42,6 +43,7 @@ export function ModelPredictionCard({
     rank?: number;
     isLocked?: boolean;
 }) {
+    const { isPro, isLoading: isProLoading, user } = useProAccess();
     const [data, setData] = useState<PredictionData | null>(preloadedData || null);
     const [loading, setLoading] = useState(!preloadedData);
     const [error, setError] = useState<string | null>(null);
@@ -50,6 +52,12 @@ export function ModelPredictionCard({
     useEffect(() => {
         if (preloadedData) {
             setData(preloadedData);
+            setLoading(false);
+            return;
+        }
+        if (isProLoading) return;
+        if (!isPro || !user) {
+            setData(null);
             setLoading(false);
             return;
         }
@@ -65,7 +73,11 @@ export function ModelPredictionCard({
                     if (Math.abs(spreadPoints) > 50) spreadPoints = 'null';
                 }
 
-                const response = await fetch(`/api/predict-game?home=${game.homeTeam.name}&away=${game.awayTeam.name}&marketSpread=${spreadPoints}`);
+                const token = await user!.getIdToken().catch(() => null);
+                const response = await fetch(
+                    `/api/predict-game?home=${encodeURIComponent(game.homeTeam.name)}&away=${encodeURIComponent(game.awayTeam.name)}&marketSpread=${spreadPoints}`,
+                    { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+                );
                 const result = await response.json();
 
                 if (!response.ok) throw new Error(result.error || 'Failed to calculate');
@@ -82,7 +94,7 @@ export function ModelPredictionCard({
         if (game) {
             fetchModelData();
         }
-    }, [game, preloadedData]);
+    }, [game, preloadedData, isPro, isProLoading, user]);
 
     if (loading) {
         return (

@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useProAccess } from '@/hooks/use-pro-access';
+import { ProLockGate } from '@/components/shared/ProLockGate';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
@@ -34,18 +36,27 @@ interface PropPrediction {
 }
 
 export default function PropHubPage() {
+    const { isPro, isLoading: isProLoading, user } = useProAccess();
     const [predictions, setPredictions] = useState<PropPrediction[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
+        if (isProLoading) return;
+        if (!isPro) {
+            setLoading(false);
+            return;
+        }
         fetchPredictions();
-    }, []);
+    }, [isPro, isProLoading, user]);
 
     const fetchPredictions = async () => {
         try {
             setLoading(true);
-            const res = await fetch('/api/predict-props');
+            const token = user ? await user.getIdToken().catch(() => null) : null;
+            const res = await fetch('/api/predict-props', {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
             if (!res.ok) throw new Error('Failed to fetch prop predictions');
             const data = await res.json();
             setPredictions(data);
@@ -56,7 +67,16 @@ export default function PropHubPage() {
         }
     };
 
-    if (loading) {
+    if (!isProLoading && !isPro) {
+        return (
+            <ProLockGate
+                title="Prop EV Tracker Locked"
+                description="Upgrade to Pro to unlock player prop projections, edge percentages, and EV recommendations."
+            />
+        );
+    }
+
+    if (loading || isProLoading) {
         return (
             <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
                 <Loader2 className="w-12 h-12 text-indigo-500 animate-spin" />

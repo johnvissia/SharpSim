@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { normalizeTeamName } from '@/lib/team-names';
 import { NFL_TEAMS, nflTeamNameToAbbreviation, normalizeNFLTeamAbbreviation } from '@/lib/nfl-data';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
+    if (!(await checkProOrInternal(request))) {
+        return proRequiredResponse();
+    }
     const { searchParams } = new URL(request.url);
     const homeParam = searchParams.get('home');
     const awayParam = searchParams.get('away');

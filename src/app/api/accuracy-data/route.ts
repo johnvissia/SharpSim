@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { assertFirestoreBudget, canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
 import { readSnapshot } from '@/lib/snapshots';
+import { checkRequestIsPro } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -101,17 +102,23 @@ export async function GET(request: NextRequest) {
             });
         }
 
+        const hasAuth = Boolean(request.headers.get('Authorization'));
+        const proStatus = hasAuth ? await checkRequestIsPro(request) : { isPro: false };
+
         let predictions = allPredictions;
         if (sportParam && sportParam !== 'ALL') {
             predictions = predictions.filter((p: any) => p.sport?.toUpperCase() === sportParam.toUpperCase());
         }
 
-        // Strictly filter out any pending predictions that are scheduled more than 36 hours away (too far out to predict/lock)
+        // Never expose pending/upcoming model picks to non-Pro callers on the public Track Record API
         predictions = predictions.filter((p: any) => {
-            if (p.status === 'pending' && p.startTime) {
-                const timeUntilStart = new Date(p.startTime).getTime() - now;
-                if (timeUntilStart > 36 * 3600 * 1000) {
-                    return false;
+            if (p.status === 'pending') {
+                if (!proStatus.isPro) return false;
+                if (p.startTime) {
+                    const timeUntilStart = new Date(p.startTime).getTime() - now;
+                    if (timeUntilStart > 36 * 3600 * 1000) {
+                        return false;
+                    }
                 }
             }
             return true;
@@ -119,7 +126,13 @@ export async function GET(request: NextRequest) {
 
         return NextResponse.json(
             { predictions },
-            { headers: { 'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800' } }
+            {
+                headers: {
+                    'Cache-Control': hasAuth
+                        ? 'private, no-store'
+                        : 'public, s-maxage=900, stale-while-revalidate=1800',
+                },
+            }
         );
     } catch (error: any) {
         console.error('[accuracy-data] Error:', error);

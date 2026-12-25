@@ -70,8 +70,7 @@ service cloud.firestore {
     }
 
     match /model_predictions/{predictionId} {
-      allow get, list: if true;
-      allow write: if isAdmin();
+      allow get, list, write: if isAdmin();
     }
 
     match /nba_team_stats/{teamId} {
@@ -95,8 +94,7 @@ service cloud.firestore {
     }
 
     match /snapshots/{snapshotId} {
-      allow get, list: if true;
-      allow write: if isAdmin();
+      allow get, list, write: if isAdmin();
     }
 
     // Promo Codes: Restricted to Admin/Server to prevent database listing/scraping

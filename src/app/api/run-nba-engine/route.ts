@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchEspnSchedule } from '@/lib/espn';
+import { verifyApiAuth } from '@/lib/api-auth';
 import { normalizeTeamName } from '@/lib/team-names';
 import { DailyGame } from '@/lib/types';
 import { resilientGetCollection, resilientSetDoc } from '@/lib/firestore-rest';
@@ -9,6 +10,10 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     try {
         const reqUrl = new URL(request.url);
         const baseUrl = `${reqUrl.protocol}//${reqUrl.host}`;
@@ -84,8 +89,14 @@ export async function POST(request: NextRequest) {
             }
 
             try {
+                const internalHeaders: Record<string, string> = process.env.CRON_SECRET
+                    ? { Authorization: `Bearer ${process.env.CRON_SECRET}` }
+                    : request.headers.get('Authorization')
+                      ? { Authorization: request.headers.get('Authorization')! }
+                      : {};
                 const predRes = await fetch(
-                    `${baseUrl}/api/predict-game?home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`
+                    `${baseUrl}/api/predict-game?home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`,
+                    { headers: internalHeaders }
                 );
                 const predJson = await predRes.json();
 

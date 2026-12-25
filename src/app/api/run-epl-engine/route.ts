@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { updateRestDoc, resilientGetCollection } from '@/lib/firestore-rest';
+import { verifyApiAuth } from '@/lib/api-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,7 +54,11 @@ function poisson(k: number, l: number): number {
     return (Math.pow(l, k) * Math.exp(-l)) / factorial(k);
 }
 
-export async function POST() {
+export async function POST(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     try {
         const dates: string[] = [];
         const now = new Date();

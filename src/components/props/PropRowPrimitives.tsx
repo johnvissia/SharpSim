@@ -49,6 +49,16 @@ export function TeamLogoImg({
   );
 }
 
+function getHexLuminance(hex: string): number {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0.2;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
 /**
  * Clean FanDuel-style jersey SVG avatar with team primary + secondary trim colors,
  * player jersey number (when available), and overlapping miniature team logo badge.
@@ -63,35 +73,41 @@ export function JerseyBadge({
   const [logoFailed, setLogoFailed] = useState(false);
   const rawPrimary = (meta?.teamColor || '').replace('#', '');
   const rawAlt = (meta?.teamAltColor || '').replace('#', '');
-  const jerseyFill = /^[0-9a-fA-F]{6}$/.test(rawPrimary) ? `#${rawPrimary}` : '#334155';
-  const trimColor = /^[0-9a-fA-F]{6}$/.test(rawAlt) ? `#${rawAlt}` : 'rgba(255,255,255,0.45)';
-  const isLightFill =
-    jerseyFill.toLowerCase() === '#ffffff' ||
-    jerseyFill.toLowerCase() === '#f6eb61' ||
-    jerseyFill.toLowerCase() === '#fdb913';
-  const numColor = isLightFill ? '#0f172a' : '#ffffff';
+  const hasValidPrimary = /^[0-9a-fA-F]{6}$/.test(rawPrimary);
+  const primaryHex = hasValidPrimary ? `#${rawPrimary}` : '#334155';
+  const primaryLum = getHexLuminance(primaryHex);
+  // Lift ultra-dark team colors (e.g., #000000, #021018) so the jersey silhouette never disappears on dark cards
+  const jerseyFill = primaryLum < 0.025 ? '#1e293b' : primaryHex;
+  const altHex = /^[0-9a-fA-F]{6}$/.test(rawAlt) ? `#${rawAlt}` : '';
+  const altLum = altHex ? getHexLuminance(altHex) : 0;
+  // Ensure trim stroke has enough contrast against the dark card background
+  const trimColor =
+    altHex && altLum >= 0.08 ? altHex : 'rgba(226,232,240,0.68)';
+  const numColor = getHexLuminance(jerseyFill) > 0.45 ? '#0f172a' : '#ffffff';
+  const circleBg = primaryLum < 0.025 ? 'rgba(51,65,85,0.28)' : `${primaryHex}26`;
+  const circleBorder = primaryLum < 0.025 ? 'rgba(148,163,184,0.45)' : `${primaryHex}88`;
   const badgeLogo = meta?.teamLogo || fallbackLogo || null;
   const jerseyNum = meta?.jersey ? String(meta.jersey).slice(0, 2) : '';
 
   return (
     <div className="relative w-10 h-10 shrink-0 flex items-center justify-center">
       <div
-        style={{ backgroundColor: `${jerseyFill}1f`, borderColor: `${jerseyFill}66` }}
+        style={{ backgroundColor: circleBg, borderColor: circleBorder }}
         className="w-10 h-10 rounded-full border flex items-center justify-center overflow-hidden"
       >
-        <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
+        <svg viewBox="0 0 36 36" className="w-8 h-8" aria-hidden="true">
           <path
             d="M11 6 L14.5 6 C15.2 8.2 16.4 9.2 18 9.2 C19.6 9.2 20.8 8.2 21.5 6 L25 6 L31 11.5 L27.2 15.5 L25 13.8 L25 30 L11 30 L11 13.8 L8.8 15.5 L5 11.5 Z"
             fill={jerseyFill}
             stroke={trimColor}
-            strokeWidth="1.35"
+            strokeWidth="1.5"
             strokeLinejoin="round"
           />
           <path
             d="M14.5 6 C15.2 8.2 16.4 9.2 18 9.2 C19.6 9.2 20.8 8.2 21.5 6"
             fill="none"
             stroke={trimColor}
-            strokeWidth="1.4"
+            strokeWidth="1.5"
           />
           {jerseyNum ? (
             <text
@@ -99,7 +115,7 @@ export function JerseyBadge({
               y="22.8"
               textAnchor="middle"
               fill={numColor}
-              fontSize="10.5"
+              fontSize={jerseyNum.length > 1 ? '10' : '11'}
               fontWeight="800"
               fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
             >

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { ncaamShortNameMap } from '@/lib/ncaam-teams';
 import { normalizeTeamName } from '@/lib/team-names';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +31,9 @@ function normalCDF(z: number): number {
 }
 
 export async function GET(request: NextRequest) {
+    if (!(await checkProOrInternal(request))) {
+        return proRequiredResponse();
+    }
     const { searchParams } = new URL(request.url);
     const homeNameRaw = searchParams.get('home') || '';
     const awayNameRaw = searchParams.get('away') || '';

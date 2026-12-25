@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useUser, useFirestore, useDoc, useMemoFirebase, useAuth } from '@/firebase';
 import { useAppMode } from '@/context/AppModeContext';
 import { OddsFormatToggle } from '@/context/OddsFormatContext';
@@ -15,6 +15,7 @@ import {
   ShoppingCart,
   GraduationCap,
   Coins,
+  Lock,
   LogIn,
   LogOut,
   Zap,
@@ -37,6 +38,8 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { BetSlip } from '@/components/dashboard/BetSlip';
+import { ModelUpgradeModal } from '@/components/shared/ModelUpgradeModal';
+import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
 import { TabInstructionBanner } from '@/components/shared/TabInstructionBanner';
 import { FooterDisclaimer } from '@/components/layout/FooterDisclaimer';
 
@@ -49,7 +52,8 @@ const TOP_NAV_LINKS = [
     label: 'Models',
     match: (p: string) => p === '/model' || p === '/soccer-cl' || p === '/soccer-pl',
   },
-  { href: '/my-picks', label: 'My Picks', match: (p: string) => p === '/my-picks' || p === '/stats' },
+  { href: '/my-picks', label: 'My Picks', match: (p: string) => p === '/my-picks' },
+  { href: '/stats', label: 'My Stats', match: (p: string) => p === '/stats' },
   { href: '/accuracy', label: 'Track Record', match: (p: string) => p === '/accuracy' },
 ];
 
@@ -80,6 +84,15 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
     [user, firestore]
   );
   const { data: userProfile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
+  const isProUser = Boolean(
+    userProfile && (
+      userProfile.isPro === true ||
+      userProfile.membershipTier === 'Stat Elite' ||
+      userProfile.membershipTier === 'Sharp Elite'
+    )
+  );
+  const [modelUpgradeOpen, setModelUpgradeOpen] = useState(false);
+  const [proCheckoutOpen, setProCheckoutOpen] = useState(false);
 
   const showNav = !isPublicPath;
 
@@ -149,18 +162,28 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
             {/* ── Flattened Typography-Only Nav ── */}
             <nav className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto no-scrollbar">
-              {TOP_NAV_LINKS.map(link => {
+              {TOP_NAV_LINKS.filter(link => link.href !== '/accuracy' || isProUser).map(link => {
                 const active = link.match(pathname || '');
+                const isLockedModelTab = link.href === '/model' && !isProUser;
                 return (
                   <Link
                     key={link.href}
                     href={link.href}
+                    onClick={e => {
+                      if (isLockedModelTab && !isUserLoading && !isProfileLoading) {
+                        e.preventDefault();
+                        setModelUpgradeOpen(true);
+                      }
+                    }}
                     className={cn(
                       'relative flex items-center h-12 px-2.5 text-[14px] font-medium whitespace-nowrap transition-colors',
                       active ? 'text-white' : 'text-slate-400 hover:text-white'
                     )}
                   >
                     <span>{link.label}</span>
+                    {isLockedModelTab && (
+                      <Lock className="ml-1 h-3 w-3 text-emerald-400/90 shrink-0" aria-label="Pro feature" />
+                    )}
                     {active && (
                       <span
                         className={cn(
@@ -378,6 +401,18 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
       </main>
       <FooterDisclaimer />
       {showNav && <BetSlip />}
+      <ModelUpgradeModal
+        isOpen={modelUpgradeOpen}
+        onClose={() => setModelUpgradeOpen(false)}
+        onUpgrade={() => {
+          setModelUpgradeOpen(false);
+          setProCheckoutOpen(true);
+        }}
+      />
+      <ProUpgradeModal
+        isOpen={proCheckoutOpen}
+        onClose={() => setProCheckoutOpen(false)}
+      />
     </div>
   );
 }

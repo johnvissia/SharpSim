@@ -3,6 +3,7 @@ import { db } from '@/lib/firebase';
 import { getRestCollectionDocs } from '@/lib/firestore-rest';
 import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
 import { readSnapshot } from '@/lib/snapshots';
+import { checkRequestIsPro } from '@/lib/server-pro';
 import type { DashboardPayload } from '@/lib/dashboard-cache';
 import { DailyGame } from '@/lib/types';
 
@@ -87,8 +88,21 @@ async function loadModelData() {
     return { dailyGames, predictions, cachedAt: new Date(now).toISOString(), source: 'fallback' };
 }
 
-export async function GET(_request: NextRequest) {
+export async function GET(request: NextRequest) {
     try {
+        const proStatus = await checkRequestIsPro(request);
+        if (!proStatus.isPro) {
+            return NextResponse.json(
+                {
+                    dailyGames: [],
+                    predictions: [],
+                    requiresPro: true,
+                    error: 'Pro membership is required to access model data.',
+                },
+                { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
+            );
+        }
+
         const now = Date.now();
         if (cachedModelData && cachedModelData.expiresAt > now) {
             return NextResponse.json(
@@ -99,7 +113,7 @@ export async function GET(_request: NextRequest) {
                     source: cachedModelData.source,
                     cached: true,
                 },
-                { headers: { 'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800' } }
+                { headers: { 'Cache-Control': 'private, no-store' } }
             );
         }
 
@@ -112,7 +126,7 @@ export async function GET(_request: NextRequest) {
                     source: cachedModelData.source,
                     stale: true,
                 },
-                { headers: { 'Cache-Control': 'public, s-maxage=300' } }
+                { headers: { 'Cache-Control': 'private, no-store' } }
             );
         }
 
@@ -136,7 +150,7 @@ export async function GET(_request: NextRequest) {
                 source: data.source,
                 cached: false,
             },
-            { headers: { 'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=1800' } }
+            { headers: { 'Cache-Control': 'private, no-store' } }
         );
     } catch (error: any) {
         console.error('Error fetching model data:', error);

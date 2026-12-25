@@ -50,7 +50,11 @@ export default function SettingsPage() {
     );
     const { data: userProfile } = useDoc<any>(userProfileRef);
 
-    const isPro = userProfile?.isPro || userProfile?.membershipTier === 'Sharp Elite';
+    const isPro = Boolean(
+        userProfile?.isPro ||
+        userProfile?.membershipTier === 'Stat Elite' ||
+        userProfile?.membershipTier === 'Sharp Elite'
+    );
     const membershipTier = userProfile?.membershipTier || 'Free Tier';
 
     useEffect(() => {
@@ -359,7 +363,7 @@ export default function SettingsPage() {
                                 <p className="text-[10px] font-bold text-slate-500 tracking-wider mb-1 uppercase">Membership Tier</p>
                                 <div className="flex items-center gap-3">
                                     <span className={`${isPro ? 'text-emerald-500' : 'text-slate-400'} font-bold text-base`}>
-                                        {isPro ? 'Sharp Elite' : 'Free Tier'}
+                                        {isPro ? 'Stat Elite' : 'Free Tier'}
                                     </span>
                                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider border ${
                                         isPro 

@@ -11,9 +11,11 @@ import {
   RefreshCw,
   ChevronDown,
   Check,
-  BarChart3,
   Plus,
+  Info,
   ArrowLeft,
+  Search,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -23,16 +25,20 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from '@/components/ui/sheet';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
-import { useAppMode } from '@/context/AppModeContext';
 import { useToast } from '@/hooks/use-toast';
+import { useProAccess } from '@/hooks/use-pro-access';
+import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
 import { fetchAllTeamLogos } from '@/lib/espn';
+import { nbaTeamNameToAbbreviation } from '@/lib/nba-data';
+import { nflTeamNameToAbbreviation } from '@/lib/nfl-data';
 import {
   type ActivePropSport,
   normalizePlayerName,
@@ -47,30 +53,109 @@ import {
   normalizeLogoKey,
   findTeamLogo,
   lookupPlayerMeta,
-  getTeamAbbrev,
+  getTeamCityName,
+  didStatHit,
+  getTrendStatValue,
 } from '@/lib/prop-shared';
 import { JerseyBadge, PlayerTrendPanel, TeamLogoImg } from '@/components/props/PropRowPrimitives';
 import {
   type HitRateFilter,
-  type MarketFilter,
+  type CustomHitRate,
   type PropTypeFilter,
+  type CandidateSortMode,
   type ParlayCandidate,
   type ParlayMatchResult,
   type ParlayFallbackAction,
   TARGET_MULTIPLIER_PRESETS,
   LEG_COUNT_OPTIONS,
   HIT_RATE_OPTIONS,
-  MARKET_FILTER_OPTIONS,
-  PROP_TYPE_OPTIONS,
+  CANDIDATE_SORT_OPTIONS,
   buildCandidatePool,
+  getCustomHitStats,
   getQualifyingCandidates,
   matchTrendParlay,
   swapSingleLeg,
 } from '@/lib/parlay-builder';
 import { EV_THRESHOLD_GOOD, formatEvTooltip } from '@/lib/propValue';
 
-const PARLAY_SNAPSHOT_KEY = 'statloq_parlay_builder_snapshot_v3';
-const PARLAY_SNAPSHOT_TTL_MS = 60 * 60 * 1000; // 60 minutes
+const PARLAY_SNAPSHOT_KEY = 'statloq_parlay_builder_snapshot_v6';
+const PARLAY_SNAPSHOT_TTL_MS = 5 * 60 * 1000; // 5 minutes (matches server snapshot TTL so fresh syncs appear automatically)
+
+const BEGINNER_HIT_RATE_OPTIONS: Array<{ value: HitRateFilter; label: string }> = [
+  { value: '5/5', label: '5 of last 5' },
+  { value: '4/5+', label: 'At least 4 of last 5' },
+  { value: '8/10+', label: 'At least 8 of last 10' },
+];
+
+const BEGINNER_BET_STYLE_OPTIONS: Array<{
+  value: PropTypeFilter;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'all',
+    label: 'All',
+    description: 'Uses both standard over-under lines and adjusted milestone lines.',
+  },
+  {
+    value: 'main',
+    label: 'Over-Under',
+    description: 'Standard sportsbook lines where a player goes over or under a number.',
+  },
+  {
+    value: 'alt',
+    label: 'Alternate lines',
+    description: 'Custom milestone lines (like 20+ yards) for easier or harder targets.',
+  },
+];
+
+function formatMarketNoun(marketKey: string): string {
+  const mk = normalizeMarketKey(marketKey).replace(/_alternate$/, '');
+  switch (mk) {
+    case 'pass_yds': return 'passing yards';
+    case 'rush_yds': return 'rushing yards';
+    case 'reception_yds': return 'receiving yards';
+    case 'receptions': return 'receptions';
+    case 'pass_tds': return 'passing touchdowns';
+    case 'anytime_td': return 'touchdowns';
+    case 'goal_scorer_anytime': return 'goals';
+    case 'shots_on_target': return 'shots on target';
+    case 'shots': return 'shots';
+    case 'points': return 'points';
+    case 'rebounds': return 'rebounds';
+    case 'assists': return 'assists';
+    case 'threes': return '3-pointers';
+    case 'points_rebounds_assists': return 'points, rebounds, and assists';
+    default: return mk.replace(/_/g, ' ');
+  }
+}
+
+function formatPickSentence(leg: ParlayCandidate): string {
+  const mk = normalizeMarketKey(leg.marketKey).replace(/_alternate$/, '');
+  if (mk === 'anytime_td') {
+    const n = Math.ceil(leg.line);
+    return n <= 1
+      ? `${leg.playerName}: Score a touchdown anytime`
+      : `${leg.playerName}: Score ${n} or more touchdowns`;
+  }
+  if (mk === 'goal_scorer_anytime') {
+    return `${leg.playerName}: Score a goal anytime`;
+  }
+  const noun = formatMarketNoun(mk);
+  if (leg.isAlt) {
+    const n = Number.isInteger(leg.line) ? leg.line : Math.floor(leg.line) + 1;
+    return `${leg.playerName}: ${n} or more ${noun}`;
+  }
+  const direction = leg.side === 'under' ? 'Under' : 'Over';
+  return `${leg.playerName}: ${direction} ${leg.line} ${noun}`;
+}
+
+function formatPlainHitRate(leg: ParlayCandidate, hitRateFilter: HitRateFilter): string {
+  if (hitRateFilter === '8/10+') {
+    return `Did this in ${leg.l10Hits} of the last ${leg.l10Total} games`;
+  }
+  return `Did this in ${leg.l5Hits} of the last ${leg.l5Total} games`;
+}
 
 const ACTIVE_SPORT_TO_KEY: Record<ActivePropSport, string> = {
   NBA: 'basketball_nba',
@@ -138,6 +223,78 @@ function normalizeTeamMatch(name: string): string {
   return (name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+function formatCompactHitPill(
+  leg: ParlayCandidate,
+  filter: HitRateFilter,
+  customHitRate: CustomHitRate
+): string {
+  if (filter === 'custom') {
+    const { hits, total } = getCustomHitStats(leg, customHitRate.windowGames);
+    return `${hits}/${total} L${total}`;
+  }
+  if (filter === '8/10+' || filter === '9/10+') {
+    return `${leg.l10Hits}/${leg.l10Total} L${leg.l10Total}`;
+  }
+  return `${leg.l5Hits}/${leg.l5Total} L${leg.l5Total}`;
+}
+
+function formatCompactTeamLabel(teamName: string, sport: string): string {
+  if (!teamName) return '';
+  if (sport === 'NBA') {
+    const abbr = nbaTeamNameToAbbreviation[teamName];
+    if (abbr) return abbr;
+  }
+  if (sport === 'NFL') {
+    const abbr = nflTeamNameToAbbreviation[teamName];
+    if (abbr) return abbr;
+  }
+  return getTeamCityName(teamName);
+}
+
+function formatShortMatchup(leg: ParlayCandidate): string {
+  return `${formatCompactTeamLabel(leg.awayTeam, leg.sport)} @ ${formatCompactTeamLabel(leg.homeTeam, leg.sport)}`;
+}
+
+function MiniStatBar({
+  games,
+  marketKey,
+  line,
+  side,
+  isAlt,
+  count = 5,
+}: {
+  games: any[];
+  marketKey: string;
+  line: number;
+  side: 'over' | 'under';
+  isAlt: boolean;
+  count?: number;
+}) {
+  const slice = (games || []).slice(-count);
+  if (slice.length === 0) return null;
+  const values = slice.map(g => getTrendStatValue(g, marketKey));
+  const maxVal = Math.max(...values, line, 1);
+
+  return (
+    <span className="inline-flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true">
+      {values.map((val, i) => {
+        const hit = didStatHit(val, line, side, isAlt);
+        const push = !isAlt && val === line;
+        const pct = val <= 0 ? 18 : Math.max(26, Math.min(100, Math.round((val / maxVal) * 100)));
+        return (
+          <span
+            key={i}
+            style={{ height: `${pct}%` }}
+            className={`w-[3px] rounded-[1px] ${
+              hit ? 'bg-emerald-400' : push ? 'bg-slate-400' : 'bg-rose-400'
+            }`}
+          />
+        );
+      })}
+    </span>
+  );
+}
+
 function getHitRatePillText(leg: ParlayCandidate, filter: HitRateFilter): string {
   if (filter === '8/10+') {
     return `Hit ${leg.l10Hits} of last ${leg.l10Total}`;
@@ -147,21 +304,64 @@ function getHitRatePillText(leg: ParlayCandidate, filter: HitRateFilter): string
 
 export default function ParlayBuilderPage() {
   const { toast } = useToast();
-  const { addPicks } = useBetSlip();
+  const { picks: betSlipPicks, addPick, addPicks } = useBetSlip();
   const { formatOdds } = useOddsFormat();
-  const { isRealMoneyMode } = useAppMode();
+  const { isPro } = useProAccess();
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
 
   // Controls state
   const [targetMultiplier, setTargetMultiplier] = useState<number>(2);
   const [customInput, setCustomInput] = useState<string>('');
   const [legCount, setLegCount] = useState<number>(3);
+  const [customLegInput, setCustomLegInput] = useState<string>('');
   const [hitRateFilter, setHitRateFilter] = useState<HitRateFilter>('5/5');
+  const [customMinHits, setCustomMinHits] = useState<number>(7);
+  const [customWindowGames, setCustomWindowGames] = useState<number>(10);
   const [selectedGames, setSelectedGames] = useState<string[]>([]);
-  const [selectedMarket, setSelectedMarket] = useState<MarketFilter>('all');
+  const [selectedTeam, setSelectedTeam] = useState<string>('all');
   const [propTypeFilter, setPropTypeFilter] = useState<PropTypeFilter>('all');
   const [allowSameGame, setAllowSameGame] = useState<boolean>(false);
+  const [requireUniquePlayers, setRequireUniquePlayers] = useState<boolean>(true);
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState<boolean>(false);
   const [showQualifyingPool, setShowQualifyingPool] = useState<boolean>(false);
+  const [poolSort, setPoolSort] = useState<CandidateSortMode>('ev');
   const [gamesOpen, setGamesOpen] = useState(false);
+
+  // Interactive Replace Pick drawer state
+  const [replaceLegIdx, setReplaceLegIdx] = useState<number | null>(null);
+  const [replaceSearch, setReplaceSearch] = useState<string>('');
+  const [replaceSort, setReplaceSort] = useState<CandidateSortMode>('hit_rate');
+
+  const customHitRate = useMemo<CustomHitRate>(
+    () => ({
+      minHits: Math.max(0, Math.min(customWindowGames, customMinHits)),
+      windowGames: Math.max(1, Math.min(15, customWindowGames)),
+    }),
+    [customMinHits, customWindowGames]
+  );
+
+  // Clear any legacy saved parlay builder snapshots / stat filters on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (!k) continue;
+        if (
+          k.startsWith('statloq_parlay_builder_snapshot_v') && k !== PARLAY_SNAPSHOT_KEY
+        ) {
+          keysToRemove.push(k);
+        }
+        if (/parlay.*(market|stat).*filter/i.test(k)) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) window.localStorage.removeItem(k);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
 
   // Data loading state
   const [logoIndex, setLogoIndex] = useState<Map<string, string>>(new Map());
@@ -170,6 +370,7 @@ export default function ParlayBuilderPage() {
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [trendsProgress, setTrendsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
   const [extraPropsByGame, setExtraPropsByGame] = useState<Map<string, LoadedProp[]>>(() => new Map());
+  const [altSnapshotsLoading, setAltSnapshotsLoading] = useState(false);
   const [fetchingGameProps, setFetchingGameProps] = useState(false);
 
   // Generated slip state
@@ -179,6 +380,7 @@ export default function ParlayBuilderPage() {
   const [matchResult, setMatchResult] = useState<ParlayMatchResult | null>(null);
   const swapHistoryRef = useRef<Map<number, Set<string>>>(new Map());
   const autoGeneratedRef = useRef(false);
+  const userTouchedControlsRef = useRef(false);
   const attemptedTrendKeysRef = useRef<Set<string>>(new Set());
 
   // Load team logos once (cached in-memory inside espn.ts)
@@ -232,13 +434,91 @@ export default function ParlayBuilderPage() {
     []
   );
 
+  const enrichGamesWithAltSnapshots = useCallback((games: GameTile[], props: LoadedProp[]) => {
+    // Match each dashboard game to its actual player_props gameId (by ID OR team-name fallback),
+    // because some dashboard games may carry a legacy oddsApiId while props carry a PropLine ID.
+    const targets: Array<{ tile: GameTile; propEventId: string }> = [];
+    for (const g of games) {
+      const hNorm = normalizeTeamMatch(g.homeTeam);
+      const aNorm = normalizeTeamMatch(g.awayTeam);
+      const homeLast = g.homeTeam.toLowerCase().split(' ').pop() || '';
+      const awayLast = g.awayTeam.toLowerCase().split(' ').pop() || '';
+      const matchedProp = props.find(p => {
+        if (p.gameId && p.gameId === g.id) return true;
+        if (p.sport && p.sport.toUpperCase() !== g.sport) return false;
+        if (!p.matchup) return false;
+        const mNorm = normalizeTeamMatch(p.matchup);
+        if (hNorm && aNorm && mNorm.includes(hNorm) && mNorm.includes(aNorm)) return true;
+        const mLower = p.matchup.toLowerCase();
+        return Boolean(
+          homeLast.length > 2 &&
+          awayLast.length > 2 &&
+          mLower.includes(homeLast) &&
+          mLower.includes(awayLast)
+        );
+      });
+      if (matchedProp) {
+        targets.push({ tile: g, propEventId: matchedProp.gameId || g.id });
+      }
+    }
+    const activeToEnrich = targets.slice(0, 24);
+    if (activeToEnrich.length === 0) {
+      setAltSnapshotsLoading(false);
+      return;
+    }
+
+    setAltSnapshotsLoading(true);
+    Promise.allSettled(
+      activeToEnrich.map(async ({ tile: g, propEventId }) => {
+        const params = new URLSearchParams({
+          eventId: propEventId,
+          sport: g.sport,
+          homeTeam: g.homeTeam,
+          awayTeam: g.awayTeam,
+          force: 'false',
+        });
+        const r = await fetch(`/api/fetch-game-props?${params.toString()}`);
+        if (!r.ok) return null;
+        const j = await r.json();
+        if (j?.source === 'game_snapshot' && Array.isArray(j.props) && j.props.length > 0) {
+          return {
+            gameId: g.id,
+            props: j.props.map((p: LoadedProp) => ({
+              ...p,
+              market: normalizeMarketKey(p.marketKey || p.market),
+            })),
+          };
+        }
+        return null;
+      })
+    )
+      .then(results => {
+        const enriched: Array<{ gameId: string; props: LoadedProp[] }> = [];
+        for (const res of results) {
+          if (res.status === 'fulfilled' && res.value) enriched.push(res.value);
+        }
+        if (enriched.length > 0) {
+          setExtraPropsByGame(prev => {
+            const next = new Map(prev);
+            for (const item of enriched) {
+              next.set(item.gameId, item.props);
+            }
+            return next;
+          });
+        }
+      })
+      .finally(() => {
+        setAltSnapshotsLoading(false);
+      });
+  }, []);
+
   // Load upcoming games (from cached /api/dashboard — NO live Firestore listener) + props (from cached /api/player-props)
   const loadInitialData = useCallback(
     async (forceRefresh = false) => {
       if (!forceRefresh) {
         const cached = readParlaySnapshot();
         if (cached) {
-          // Hydrate everything directly from localStorage (0 API calls, 0 Firestore reads)
+          // Hydrate immediately from localStorage, then load full per-game alt ladders in background
           for (const [k, recentGames] of Object.entries(cached.logs)) {
             if (Array.isArray(recentGames) && recentGames.length > 0) {
               GAMELOG_CACHE.set(k, recentGames);
@@ -248,14 +528,17 @@ export default function ParlayBuilderPage() {
           rostersSnapshotRef.current = { ...cached.rosters };
           attemptedTrendKeysRef.current = new Set(cached.attemptedKeys);
           const currentNow = Date.now();
-          setGameTiles(cached.games.filter(g => !isGameStarted(g.commenceTime, currentNow)));
-          setRawCachedProps(cached.props.filter(p => !p.commenceTime || !isGameStarted(p.commenceTime, currentNow)));
+          const activeCachedGames = cached.games.filter(g => !isGameStarted(g.commenceTime, currentNow));
+          const activeCachedProps = cached.props.filter(p => !p.commenceTime || !isGameStarted(p.commenceTime, currentNow));
+          setGameTiles(activeCachedGames);
+          setRawCachedProps(activeCachedProps);
           setRosterMap(cached.rosters);
           setSnapshotLoadedAt(cached.loadedAt);
           setGamelogVersion(v => v + 1);
           setGamesLoading(false);
           setCachedPropsLoading(false);
           setPropsLoadError(null);
+          enrichGamesWithAltSnapshots(activeCachedGames, activeCachedProps);
           return;
         }
       }
@@ -269,6 +552,7 @@ export default function ParlayBuilderPage() {
         setRosterMap({});
         setExtraPropsByGame(new Map());
         autoGeneratedRef.current = false;
+        userTouchedControlsRef.current = false;
       } else {
         setGamesLoading(true);
         setCachedPropsLoading(true);
@@ -331,50 +615,9 @@ export default function ParlayBuilderPage() {
         setSnapshotLoadedAt(loadedAt);
         persistSnapshot(parsedGames, parsedProps, loadedAt);
 
-        // Background-enrich active games with per-game alt/milestone snapshots
+        // Background-enrich ALL active games with per-game alt/milestone snapshots
         // (`snapshots/props_<gameId>`, 1 cached read each, 0 Odds API credits!)
-        const gameIdsWithProps = new Set(parsedProps.map(p => p.gameId).filter(Boolean));
-        const activeToEnrich = parsedGames.filter(g => gameIdsWithProps.has(g.id)).slice(0, 12);
-        if (activeToEnrich.length > 0) {
-          Promise.allSettled(
-            activeToEnrich.map(async g => {
-              const params = new URLSearchParams({
-                eventId: g.id,
-                sport: g.sport,
-                homeTeam: g.homeTeam,
-                awayTeam: g.awayTeam,
-                force: 'false',
-              });
-              const r = await fetch(`/api/fetch-game-props?${params.toString()}`);
-              if (!r.ok) return null;
-              const j = await r.json();
-              if (j?.source === 'game_snapshot' && Array.isArray(j.props) && j.props.length > 0) {
-                return {
-                  gameId: g.id,
-                  props: j.props.map((p: LoadedProp) => ({
-                    ...p,
-                    market: normalizeMarketKey(p.marketKey || p.market),
-                  })),
-                };
-              }
-              return null;
-            })
-          ).then(results => {
-            const enriched: Array<{ gameId: string; props: LoadedProp[] }> = [];
-            for (const res of results) {
-              if (res.status === 'fulfilled' && res.value) enriched.push(res.value);
-            }
-            if (enriched.length > 0) {
-              setExtraPropsByGame(prev => {
-                const next = new Map(prev);
-                for (const item of enriched) {
-                  next.set(item.gameId, item.props);
-                }
-                return next;
-              });
-            }
-          });
-        }
+        enrichGamesWithAltSnapshots(parsedGames, parsedProps);
       } catch (err: any) {
         setPropsLoadError(err?.message || 'Could not load player props.');
         setRawCachedProps([]);
@@ -384,7 +627,7 @@ export default function ParlayBuilderPage() {
         setRefreshingAll(false);
       }
     },
-    [isGameStarted, persistSnapshot]
+    [enrichGamesWithAltSnapshots, isGameStarted, persistSnapshot]
   );
 
   useEffect(() => {
@@ -488,9 +731,10 @@ export default function ParlayBuilderPage() {
         const pKey = normalizePlayerName(p.playerName);
         if (!pKey) continue;
         const playerKey = `${game.sport}:${pKey}`;
+        const hasJerseyMeta = Boolean(rosterMap[playerKey]?.jersey || rosterMap[pKey]?.jersey);
         if (
           seen.has(playerKey) ||
-          GAMELOG_CACHE.has(playerKey) ||
+          (GAMELOG_CACHE.has(playerKey) && hasJerseyMeta) ||
           attemptedTrendKeysRef.current.has(playerKey)
         ) {
           continue;
@@ -505,7 +749,7 @@ export default function ParlayBuilderPage() {
     }
 
     return list;
-  }, [rawPropsByGame, gamesById, gamelogVersion]);
+  }, [rawPropsByGame, gamesById, gamelogVersion, rosterMap]);
 
   // Fetch ESPN rosters + gamelogs server-side in batches (zero browser CORS issues)
   const loadTrendsBatch = useCallback(
@@ -662,17 +906,117 @@ export default function ParlayBuilderPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawPropsByGame, gamesById, rosterMap, gamelogVersion]);
 
+  const singleGameTeams = useMemo(() => {
+    if (selectedGames.length !== 1) return [];
+    const targetGameId = selectedGames[0];
+    const g = gamesById.get(targetGameId);
+    const byAbbr = new Map<string, { abbr: string; logo?: string | null; name?: string; isAway?: boolean; isHome?: boolean }>();
+    const awayNorm = g ? normalizeLogoKey(g.awayTeam) : '';
+    const homeNorm = g ? normalizeLogoKey(g.homeTeam) : '';
+    const awayLogo = g ? findTeamLogo(g.awayTeam, logoIndex) : null;
+    const homeLogo = g ? findTeamLogo(g.homeTeam, logoIndex) : null;
+
+    for (const c of candidatePool) {
+      if (c.gameId !== targetGameId) continue;
+      const abbr = (c.meta?.teamAbbr || '').trim().toUpperCase();
+      if (!abbr || byAbbr.has(abbr)) continue;
+      const nameNorm = normalizeLogoKey(c.meta?.teamName || '');
+      const logo = c.meta?.teamLogo || null;
+      const isAway =
+        (nameNorm && awayNorm && (nameNorm.includes(awayNorm) || awayNorm.includes(nameNorm))) ||
+        Boolean(logo && awayLogo && logo === awayLogo);
+      const isHome =
+        (nameNorm && homeNorm && (nameNorm.includes(homeNorm) || homeNorm.includes(nameNorm))) ||
+        Boolean(logo && homeLogo && logo === homeLogo);
+      byAbbr.set(abbr, { abbr, logo: logo || (isAway ? awayLogo : isHome ? homeLogo : null), name: c.meta?.teamName, isAway, isHome });
+    }
+
+    return Array.from(byAbbr.values()).sort((a, b) => {
+      if (a.isAway && !b.isAway) return -1;
+      if (!a.isAway && b.isAway) return 1;
+      if (a.isHome && !b.isHome) return 1;
+      if (!a.isHome && b.isHome) return -1;
+      return a.abbr.localeCompare(b.abbr);
+    });
+  }, [selectedGames, gamesById, candidatePool, logoIndex]);
+
+  const effectiveSelectedTeam = selectedGames.length === 1 ? selectedTeam : 'all';
+
+  const effectivePoolSort: CandidateSortMode = !isPro && poolSort === 'ev' ? 'hit_rate' : poolSort;
+
   const qualifyingCandidates = useMemo(
     () =>
       getQualifyingCandidates(
         candidatePool,
         hitRateFilter,
         selectedGames,
-        selectedMarket,
-        propTypeFilter
+        'all',
+        propTypeFilter,
+        effectivePoolSort,
+        effectiveSelectedTeam,
+        customHitRate
       ),
-    [candidatePool, hitRateFilter, selectedGames, selectedMarket, propTypeFilter]
+    [candidatePool, hitRateFilter, selectedGames, propTypeFilter, effectivePoolSort, effectiveSelectedTeam, customHitRate]
   );
+
+  const effectiveReplaceSort: CandidateSortMode = !isPro && replaceSort === 'ev' ? 'hit_rate' : replaceSort;
+
+  const replaceCandidates = useMemo(() => {
+    if (replaceLegIdx === null) return [];
+    const base = getQualifyingCandidates(
+      candidatePool,
+      hitRateFilter,
+      selectedGames,
+      'all',
+      propTypeFilter,
+      effectiveReplaceSort,
+      effectiveSelectedTeam,
+      customHitRate
+    );
+    const q = replaceSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(c => {
+      const hay = `${c.playerName} ${c.meta?.teamAbbr || ''} ${c.meta?.teamName || ''} ${c.matchup} ${c.sport} ${c.displayProp} ${c.marketLabel}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [replaceLegIdx, candidatePool, hitRateFilter, selectedGames, propTypeFilter, effectiveReplaceSort, effectiveSelectedTeam, customHitRate, replaceSearch]);
+
+  const handleSelectReplacement = (replacement: ParlayCandidate) => {
+    if (replaceLegIdx === null) return;
+    const legToSwap = currentLegs[replaceLegIdx];
+    const nextLegs = [...currentLegs];
+    nextLegs[replaceLegIdx] = replacement;
+    const combinedDecimal = nextLegs.reduce((acc, l) => acc * l.decimalOdds, 1);
+    const relativeError =
+      targetMultiplier > 0 ? Math.abs(combinedDecimal - targetMultiplier) / targetMultiplier : 0;
+
+    setCurrentLegs(nextLegs);
+    if (legToSwap && expandedLegId === legToSwap.id) setExpandedLegId(replacement.id);
+    if (legToSwap) {
+      setLockedIds(prev => {
+        const next = new Set(prev);
+        next.delete(legToSwap.id);
+        return next;
+      });
+    }
+    setMatchResult(prev =>
+      prev
+        ? {
+            ...prev,
+            legs: nextLegs,
+            combinedDecimal,
+            combinedAmerican:
+              combinedDecimal >= 2
+                ? Math.round((combinedDecimal - 1) * 100)
+                : Math.round(-100 / (combinedDecimal - 1)),
+            relativeError,
+            withinTolerance: nextLegs.length === legCount && relativeError <= 0.15,
+          }
+        : prev
+    );
+    setReplaceLegIdx(null);
+    setReplaceSearch('');
+  };
 
   // Core generator
   const runGenerate = useCallback(
@@ -680,20 +1024,31 @@ export default function ParlayBuilderPage() {
       targetMultiplier?: number;
       legCount?: number;
       hitRateFilter?: HitRateFilter;
+      customHitRate?: CustomHitRate;
       selectedGames?: string[];
-      selectedMarket?: MarketFilter;
+      selectedTeam?: string;
       propTypeFilter?: PropTypeFilter;
       allowSameGame?: boolean;
+      requireUniquePlayers?: boolean;
       keepLocks?: boolean;
       preferRandomness?: boolean;
+      isAuto?: boolean;
     }) => {
+      if (!overrides?.isAuto) {
+        userTouchedControlsRef.current = true;
+      }
       const nextTarget = overrides?.targetMultiplier ?? targetMultiplier;
       const nextLegs = overrides?.legCount ?? legCount;
       const nextHit = overrides?.hitRateFilter ?? hitRateFilter;
+      const nextCustomHit = overrides?.customHitRate ?? customHitRate;
       const nextGames = overrides?.selectedGames ?? selectedGames;
-      const nextMarket = overrides?.selectedMarket ?? selectedMarket;
+      const nextTeam =
+        nextGames.length === 1
+          ? (overrides?.selectedTeam ?? selectedTeam)
+          : 'all';
       const nextPropType = overrides?.propTypeFilter ?? propTypeFilter;
       const nextAllowSameGame = overrides?.allowSameGame ?? allowSameGame;
+      const nextRequireUnique = overrides?.requireUniquePlayers ?? requireUniquePlayers;
       const keepLocks = overrides?.keepLocks ?? true;
       const preferRandomness = overrides?.preferRandomness ?? false;
 
@@ -707,13 +1062,16 @@ export default function ParlayBuilderPage() {
         targetMultiplier: nextTarget,
         legCount: nextLegs,
         hitRateFilter: nextHit,
+        customHitRate: nextCustomHit,
         selectedGames: nextGames,
-        selectedMarket: nextMarket,
+        selectedTeam: nextTeam,
+        selectedMarket: 'all',
         propTypeFilter: nextPropType,
         lockedLegs,
         excludeIds,
         preferRandomness,
         allowSameGame: nextAllowSameGame,
+        requireUniquePlayers: nextRequireUnique,
       });
 
       swapHistoryRef.current.clear();
@@ -725,23 +1083,33 @@ export default function ParlayBuilderPage() {
       allowSameGame,
       candidatePool,
       currentLegs,
+      customHitRate,
       hitRateFilter,
       legCount,
       lockedIds,
       propTypeFilter,
+      requireUniquePlayers,
       selectedGames,
-      selectedMarket,
+      selectedTeam,
       targetMultiplier,
     ]
   );
 
-  // Auto-generate once candidate pool populates
+  // Auto-generate once the full candidate pool (including per-game alt ladders & trend logs) finishes loading
   useEffect(() => {
-    if (autoGeneratedRef.current) return;
+    if (autoGeneratedRef.current || userTouchedControlsRef.current) return;
+    if (gamesLoading || cachedPropsLoading || altSnapshotsLoading || trendsLoading) return;
     if (candidatePool.length < 3) return;
     autoGeneratedRef.current = true;
-    runGenerate({ keepLocks: false });
-  }, [candidatePool.length, runGenerate]);
+    runGenerate({ keepLocks: false, isAuto: true });
+  }, [
+    altSnapshotsLoading,
+    cachedPropsLoading,
+    candidatePool.length,
+    gamesLoading,
+    runGenerate,
+    trendsLoading,
+  ]);
 
   // Optional manual fetch for games missing from Firestore cache
   const handleLoadMissingProps = async (gamesToFetch: GameTile[]) => {
@@ -809,22 +1177,29 @@ export default function ParlayBuilderPage() {
 
   const handleSelectLegCount = (n: number) => {
     setLegCount(n);
+    setCustomLegInput('');
     if (candidatePool.length > 0) {
       runGenerate({ legCount: n, keepLocks: true, preferRandomness: false });
     }
   };
 
+  const handleCustomLegCountChange = (raw: string) => {
+    setCustomLegInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (Number.isInteger(parsed) && parsed >= 2 && parsed <= 25) {
+      setLegCount(parsed);
+      if (candidatePool.length > 0) {
+        runGenerate({ legCount: parsed, keepLocks: true, preferRandomness: false });
+      }
+    }
+  };
+
+  const isCustomLegCountActive = customLegInput.trim() !== '';
+
   const handleSelectHitRate = (val: HitRateFilter) => {
     setHitRateFilter(val);
     if (candidatePool.length > 0) {
       runGenerate({ hitRateFilter: val, keepLocks: false, preferRandomness: false });
-    }
-  };
-
-  const handleSelectMarket = (val: MarketFilter) => {
-    setSelectedMarket(val);
-    if (candidatePool.length > 0) {
-      runGenerate({ selectedMarket: val, keepLocks: false, preferRandomness: false });
     }
   };
 
@@ -840,8 +1215,16 @@ export default function ParlayBuilderPage() {
       ? selectedGames.filter(id => id !== gameId)
       : [...selectedGames, gameId];
     setSelectedGames(nextGames);
+    setSelectedTeam('all');
     if (candidatePool.length > 0) {
-      runGenerate({ selectedGames: nextGames, keepLocks: false, preferRandomness: false });
+      runGenerate({ selectedGames: nextGames, selectedTeam: 'all', keepLocks: false, preferRandomness: false });
+    }
+  };
+
+  const handleSelectTeam = (abbr: string) => {
+    setSelectedTeam(abbr);
+    if (candidatePool.length > 0) {
+      runGenerate({ selectedTeam: abbr, keepLocks: false, preferRandomness: false });
     }
   };
 
@@ -869,10 +1252,12 @@ export default function ParlayBuilderPage() {
       targetMultiplier,
       hitRateFilter,
       selectedGames,
-      selectedMarket,
+      selectedTeam: effectiveSelectedTeam,
+      selectedMarket: 'all',
       propTypeFilter,
       recentlySeenIds: history,
       allowSameGame,
+      requireUniquePlayers,
     });
 
     // Cycle back if every option was seen
@@ -886,10 +1271,12 @@ export default function ParlayBuilderPage() {
         targetMultiplier,
         hitRateFilter,
         selectedGames,
-        selectedMarket,
+        selectedTeam: effectiveSelectedTeam,
+        selectedMarket: 'all',
         propTypeFilter,
         recentlySeenIds: history,
         allowSameGame,
+        requireUniquePlayers,
       });
     }
 
@@ -932,12 +1319,74 @@ export default function ParlayBuilderPage() {
   };
 
   const handleFallbackAction = (action: ParlayFallbackAction) => {
-    if (action.type === 'relax_hit_rate' && action.nextHitRate) {
+    if (action.type === 'allow_same_player') {
+      setRequireUniquePlayers(false);
+      runGenerate({ requireUniquePlayers: false, keepLocks: true });
+    } else if (action.type === 'relax_hit_rate' && action.nextHitRate) {
       setHitRateFilter(action.nextHitRate);
       runGenerate({ hitRateFilter: action.nextHitRate, keepLocks: true });
     } else if (action.type === 'adjust_legs' && action.nextLegCount) {
       setLegCount(action.nextLegCount);
       runGenerate({ legCount: action.nextLegCount, keepLocks: true });
+    }
+  };
+
+  const betSlipPickIds = useMemo(
+    () => new Set(betSlipPicks.map(p => p.id)),
+    [betSlipPicks]
+  );
+
+  const getLegSlipPickId = (leg: ParlayCandidate) => {
+    const pickText = `${leg.playerName} ${leg.marketLabel} - ${leg.pickString}`;
+    return `${leg.marketId}-${pickText.replace(/\s/g, '')}`;
+  };
+
+  const toBetSlipPick = (leg: ParlayCandidate) => ({
+    game: {
+      id: leg.gameId,
+      oddsApiId: leg.gameId,
+      sport: leg.sport,
+      startTime: leg.commenceTime,
+      homeTeam: {
+        id: '',
+        name: leg.homeTeam,
+        logo: findTeamLogo(leg.homeTeam, logoIndex) || '',
+        players: [],
+      },
+      awayTeam: {
+        id: '',
+        name: leg.awayTeam,
+        logo: findTeamLogo(leg.awayTeam, logoIndex) || '',
+        players: [],
+      },
+    },
+    pick: `${leg.playerName} ${leg.marketLabel} - ${leg.pickString}`,
+    odds: leg.odds,
+    betType: 'player_prop' as const,
+    marketId: leg.marketId,
+    playerId: leg.playerId,
+    market: leg.marketLabel,
+    line: leg.line,
+  });
+
+  const handleToggleSingleLegInSlip = (leg: ParlayCandidate) => {
+    if (isGameStarted(leg.commenceTime, Date.now())) {
+      toast({
+        variant: 'destructive',
+        title: 'Game has started',
+        description: 'Player props close once a game begins.',
+      });
+      return;
+    }
+
+    const alreadyInSlip = betSlipPickIds.has(getLegSlipPickId(leg));
+    addPick(toBetSlipPick(leg));
+
+    if (!alreadyInSlip) {
+      toast({
+        title: 'Added to Bet Slip',
+        description: `${leg.playerName} · ${leg.displayProp} (${formatOdds(leg.odds)})`,
+      });
     }
   };
 
@@ -963,35 +1412,7 @@ export default function ParlayBuilderPage() {
       });
     }
 
-    addPicks(
-      upcomingLegs.map(leg => ({
-        game: {
-          id: leg.gameId,
-          oddsApiId: leg.gameId,
-          sport: leg.sport,
-          startTime: leg.commenceTime,
-          homeTeam: {
-            id: '',
-            name: leg.homeTeam,
-            logo: findTeamLogo(leg.homeTeam, logoIndex) || '',
-            players: [],
-          },
-          awayTeam: {
-            id: '',
-            name: leg.awayTeam,
-            logo: findTeamLogo(leg.awayTeam, logoIndex) || '',
-            players: [],
-          },
-        },
-        pick: `${leg.playerName} ${leg.marketLabel} - ${leg.pickString}`,
-        odds: leg.odds,
-        betType: 'player_prop',
-        marketId: leg.marketId,
-        playerId: leg.playerId,
-        market: leg.marketLabel,
-        line: leg.line,
-      }))
-    );
+    addPicks(upcomingLegs.map(toBetSlipPick));
 
     const addedMult = upcomingLegs.reduce((acc, l) => acc * l.decimalOdds, 1).toFixed(2);
     toast({
@@ -1004,7 +1425,7 @@ export default function ParlayBuilderPage() {
     if (selectedGames.length === 0) return 'All Games';
     if (selectedGames.length === 1) {
       const g = gamesById.get(selectedGames[0]);
-      if (g) return `${getTeamAbbrev(g.awayTeam)} @ ${getTeamAbbrev(g.homeTeam)}`;
+      if (g) return `${getTeamCityName(g.awayTeam)} at ${getTeamCityName(g.homeTeam)}`;
     }
     return `${selectedGames.length} Games`;
   }, [selectedGames, gamesById]);
@@ -1022,137 +1443,131 @@ export default function ParlayBuilderPage() {
     [currentLegs]
   );
   const combinedDecimalDisplay = combinedDecimal.toFixed(2);
-  const payoutExample = isRealMoneyMode
-    ? `$10 → $${(10 * combinedDecimal).toFixed(2)}`
-    : `10 coins → ${(10 * combinedDecimal).toFixed(1)}`;
 
   const unlockedCount = currentLegs.filter(l => !lockedIds.has(l.id)).length;
   const isInitialLoading = gamesLoading || cachedPropsLoading;
+  const activeBetStyleOption =
+    BEGINNER_BET_STYLE_OPTIONS.find(o => o.value === propTypeFilter) || BEGINNER_BET_STYLE_OPTIONS[0];
+  const moreOptionsCount =
+    (propTypeFilter !== 'all' ? 1 : 0) +
+    (allowSameGame ? 1 : 0) +
+    (!requireUniquePlayers ? 1 : 0);
+
+  const currentLegIds = new Set(currentLegs.map(l => l.id));
+  const replacingLeg = replaceLegIdx !== null ? currentLegs[replaceLegIdx] : null;
 
   return (
-    <TooltipProvider delayDuration={180}>
-    <div className="container mx-auto p-4 md:p-6 max-w-6xl space-y-5">
-      {/* Compact Header */}
-      <header className="flex items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+    <div className="container mx-auto px-4 py-5 md:px-6 md:py-7 max-w-6xl space-y-6">
+      {/* Minimalist Header */}
+      <header className="flex items-center justify-between gap-4 pb-4 border-b border-white/5">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/player-props"
-            className="text-sm font-medium text-slate-400 hover:text-white inline-flex items-center gap-1.5 transition-colors shrink-0"
+            className="text-xs font-medium text-slate-500 hover:text-[#F8FAFC] inline-flex items-center gap-1 transition-colors shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">Player Props</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Props</span>
           </Link>
-          <div className="h-4 w-px bg-slate-800 hidden sm:block" />
-          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white truncate">
-            Trend Parlay Builder
+          <span className="h-3.5 w-px bg-white/10 hidden sm:block" />
+          <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-[#F8FAFC] truncate">
+            Parlay Builder
           </h1>
         </div>
 
-        <div className="flex items-center gap-2.5 text-[11px] text-slate-500 tabular-nums shrink-0">
+        <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums shrink-0">
           {trendsLoading ? (
-            <span className="inline-flex items-center gap-1.5 text-slate-400">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              Trends {trendsProgress.done}/{trendsProgress.total}
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
+              <span>Trends {trendsProgress.done}/{trendsProgress.total}</span>
             </span>
           ) : (
             <span className="hidden sm:inline">
-              {candidatePool.length} props · {gamesWithPropsCount} games
-              {snapshotLoadedAt ? ` · ${formatCacheAge(snapshotLoadedAt)}` : ''}
+              {candidatePool.length.toLocaleString()} props · {gamesWithPropsCount} games
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => loadInitialData(true)}
-            disabled={refreshingAll || trendsLoading || isInitialLoading}
-            title="Refresh props & trends cache"
-            className="h-7 px-2 rounded-md border border-slate-800/90 bg-[#0b0e17] text-slate-400 hover:text-white hover:border-slate-700 inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 ${refreshingAll ? 'animate-spin' : ''}`} />
-            <span className="text-[11px]">Refresh</span>
-          </button>
         </div>
       </header>
 
-      {/* Compact Top Control Bar */}
-      <section className="rounded-xl border border-slate-800/90 bg-[#0f121b] p-3.5 sm:p-4 space-y-3">
-        {/* Primary Row: Target Multiplier | Legs | Hit Rate | Generate */}
-        <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
-          <div className="flex flex-wrap items-end gap-3 sm:gap-4">
-            {/* Target Payout */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Target Payout
+      {/* Modern 2-Column Desktop Layout: Left Filter Panel | Right Parlay + Pool */}
+      <div className="grid grid-cols-1 lg:grid-cols-[304px_minmax(0,1fr)] gap-6 items-start">
+        {/* LEFT RAIL: Clean Elevated Controls */}
+        <aside className="lg:sticky lg:top-16 rounded-xl bg-white/[0.025] p-5 space-y-5">
+          {/* Target Payout */}
+          <div className="space-y-2.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 block">
+              Target Payout
+            </span>
+            <div className="flex items-center gap-1.5">
+              <div
+                className="grid grid-cols-4 flex-1 bg-white/[0.03] p-1 rounded-lg gap-0.5"
+                role="group"
+                aria-label="Target payout presets"
+              >
+                {TARGET_MULTIPLIER_PRESETS.map(preset => {
+                  const active = !isCustomMultiplierActive && Math.abs(targetMultiplier - preset) < 0.001;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleSelectPresetMultiplier(preset)}
+                      className={`py-1.5 rounded-md text-xs font-medium tabular-nums transition-colors ${
+                        active
+                          ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold shadow-sm'
+                          : 'text-slate-400 hover:text-[#F8FAFC] hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      {preset}x
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex items-center gap-1.5">
-                <div
-                  className="inline-flex items-center bg-[#0b0e17] border border-slate-800/90 rounded-lg p-0.5"
-                  role="group"
-                  aria-label="Target payout presets"
-                >
-                  {TARGET_MULTIPLIER_PRESETS.map(preset => {
-                    const active = !isCustomMultiplierActive && Math.abs(targetMultiplier - preset) < 0.001;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => handleSelectPresetMultiplier(preset)}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-semibold tabular-nums transition-colors ${
-                          active
-                            ? 'bg-indigo-600 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {preset}x
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="relative w-20">
-                  <input
-                    type="number"
-                    min="1.1"
-                    max="500"
-                    step="0.1"
-                    value={customInput}
-                    placeholder="Custom"
-                    onChange={e => handleCustomMultiplierChange(e.target.value)}
-                    aria-label="Custom target multiplier"
-                    className={`w-full h-[34px] rounded-lg border text-xs font-semibold tabular-nums placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 focus:outline-none transition-colors ${
-                      isCustomMultiplierActive
-                        ? 'pl-2.5 pr-5 font-mono bg-indigo-600/10 border-indigo-500 text-white'
-                        : 'px-2.5 bg-[#0b0e17] border-slate-800/90 text-slate-200 hover:border-slate-700 focus:border-indigo-500'
-                    }`}
-                  />
-                  {isCustomMultiplierActive && (
-                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-indigo-300">
-                      x
-                    </span>
-                  )}
-                </div>
+              <div className="relative w-[76px] shrink-0">
+                <input
+                  type="number"
+                  min="1.1"
+                  max="500"
+                  step="0.1"
+                  value={customInput}
+                  placeholder="Custom"
+                  onChange={e => handleCustomMultiplierChange(e.target.value)}
+                  aria-label="Custom payout multiplier"
+                  className={`w-full h-[36px] rounded-lg text-xs font-medium tabular-nums placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:outline-none transition-colors ${
+                    isCustomMultiplierActive
+                      ? 'pl-2.5 pr-4 font-mono bg-white/[0.12] text-[#F8FAFC] ring-1 ring-white/20'
+                      : 'px-2 text-center bg-white/[0.03] text-slate-300 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:ring-1 focus:ring-white/20'
+                  }`}
+                />
+                {isCustomMultiplierActive && (
+                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-300">
+                    x
+                  </span>
+                )}
               </div>
             </div>
+          </div>
 
-            {/* Legs */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Legs
-              </div>
+          {/* Number of Picks */}
+          <div className="space-y-2.5 pt-4 border-t border-white/5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 block">
+              Picks
+            </span>
+            <div className="flex items-center gap-1.5">
               <div
-                className="inline-flex items-center bg-[#0b0e17] border border-slate-800/90 rounded-lg p-0.5"
+                className="grid grid-cols-5 flex-1 bg-white/[0.03] p-1 rounded-lg gap-0.5"
                 role="group"
-                aria-label="Number of legs"
+                aria-label="Number of picks"
               >
                 {LEG_COUNT_OPTIONS.map(n => {
-                  const active = legCount === n;
+                  const active = !isCustomLegCountActive && legCount === n;
                   return (
                     <button
                       key={n}
                       type="button"
                       onClick={() => handleSelectLegCount(n)}
-                      className={`w-8 py-1.5 rounded-md text-xs font-semibold tabular-nums transition-colors ${
+                      className={`py-1.5 rounded-md text-xs font-medium tabular-nums transition-colors ${
                         active
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold shadow-sm'
+                          : 'text-slate-400 hover:text-[#F8FAFC] hover:bg-white/[0.04]'
                       }`}
                     >
                       {n}
@@ -1160,333 +1575,464 @@ export default function ParlayBuilderPage() {
                   );
                 })}
               </div>
-            </div>
-
-            {/* Recent Hit Rate */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Recent Hit Rate
-              </div>
-              <div
-                className="inline-flex items-center bg-[#0b0e17] border border-slate-800/90 rounded-lg p-0.5"
-                role="group"
-                aria-label="Recent hit rate"
-              >
-                {HIT_RATE_OPTIONS.map(opt => {
-                  const active = hitRateFilter === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => handleSelectHitRate(opt.value)}
-                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold tabular-nums whitespace-nowrap transition-colors ${
-                        active
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+              <div className="relative w-[76px] shrink-0">
+                <input
+                  type="number"
+                  min="2"
+                  max="25"
+                  step="1"
+                  value={customLegInput}
+                  placeholder="Custom"
+                  onChange={e => handleCustomLegCountChange(e.target.value)}
+                  aria-label="Custom number of picks"
+                  className={`w-full h-[36px] rounded-lg px-2 text-xs font-medium tabular-nums placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:outline-none transition-colors ${
+                    isCustomLegCountActive
+                      ? 'font-mono text-center bg-white/[0.12] text-[#F8FAFC] ring-1 ring-white/20'
+                      : 'text-center bg-white/[0.03] text-slate-300 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:ring-1 focus:ring-white/20'
+                  }`}
+                />
               </div>
             </div>
           </div>
 
-          {/* Generate Button */}
-          <Button
-            type="button"
-            onClick={() => runGenerate({ keepLocks: true, preferRandomness: false })}
-            disabled={isInitialLoading || candidatePool.length === 0}
-            className="h-[34px] px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg shrink-0"
-          >
-            Generate
-          </Button>
-        </div>
-
-        {/* Secondary Filters Row */}
-        <div className="pt-3 border-t border-slate-800/70 flex flex-col xl:flex-row xl:items-end justify-between gap-3">
-          <div className="flex flex-wrap items-end gap-3 sm:gap-4">
-            {/* Game Filter */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Game
-              </div>
-              <Popover open={gamesOpen} onOpenChange={setGamesOpen}>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    className={`h-[34px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors ${
-                      selectedGames.length > 0
-                        ? 'bg-indigo-600/15 border-indigo-500/70 text-white'
-                        : 'bg-[#0b0e17] border-slate-800/90 text-slate-300 hover:border-slate-700 hover:text-white'
-                    }`}
-                  >
-                    <span>{gamesButtonLabel}</span>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  className="w-80 p-0 bg-[#0f121b] border-slate-800 text-slate-200 shadow-2xl"
-                >
-                  <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Filter Games
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {selectedGames.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedGames([]);
-                            if (candidatePool.length > 0) {
-                              runGenerate({ selectedGames: [], keepLocks: false, preferRandomness: false });
-                            }
-                          }}
-                          className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium"
-                        >
-                          All Games
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60">
-                    {groupedGames.length === 0 ? (
-                      <div className="p-4 text-xs text-slate-500 text-center">
-                        No upcoming games found.
-                      </div>
-                    ) : (
-                      groupedGames.map(group => (
-                        <div key={group.sport} className="p-1.5">
-                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                            {group.sport}
-                          </div>
-                          {group.games.map(g => {
-                            const checked = selectedGames.includes(g.id);
-                            const hasProps = rawPropsByGame.has(g.id);
-                            return (
-                              <button
-                                key={g.id}
-                                type="button"
-                                onClick={() => toggleGameSelection(g.id)}
-                                className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors ${
-                                  checked ? 'bg-indigo-600/15 text-white' : 'hover:bg-slate-800/60 text-slate-300'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span
-                                    className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
-                                      checked
-                                        ? 'bg-indigo-600 border-indigo-500 text-white'
-                                        : 'border-slate-700 bg-[#0b0e17]'
-                                    }`}
-                                  >
-                                    {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
-                                  </span>
-                                  <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
-                                  <span className="text-xs truncate">
-                                    {getTeamAbbrev(g.awayTeam)} @ {getTeamAbbrev(g.homeTeam)}
-                                  </span>
-                                  <TeamLogoImg src={findTeamLogo(g.homeTeam, logoIndex)} name={g.homeTeam} size="xs" />
-                                </div>
-                                <span className="text-[10px] text-slate-600 shrink-0 tabular-nums">
-                                  {hasProps ? `${rawPropsByGame.get(g.id)!.length}` : '—'}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </PopoverContent>
-              </Popover>
-            </div>
-
-            {/* Stat Filter */}
-            <div className="space-y-1.5 min-w-0 max-w-full">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Stat
-              </div>
-              <div className="flex items-center gap-1.5 h-[34px] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {MARKET_FILTER_OPTIONS.map(opt => {
-                  const active = selectedMarket === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => handleSelectMarket(opt.value)}
-                      className={`h-[34px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
-                        active
-                          ? 'bg-indigo-600 text-white border-indigo-500'
-                          : 'bg-[#0b0e17] text-slate-400 border-slate-800/90 hover:text-slate-200 hover:border-slate-700'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-end gap-3 sm:gap-4 shrink-0">
-            {/* Line Type Toggle: Both | O/U | Alt */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Line Type
-              </div>
-              <div
-                className="inline-flex items-center h-[34px] rounded-lg border border-slate-800/90 bg-[#0b0e17] p-0.5 shrink-0"
-                role="group"
-                aria-label="Line type"
-              >
-                {PROP_TYPE_OPTIONS.map(opt => (
+          {/* Player Hit Rate */}
+          <div className="space-y-2.5 pt-4 border-t border-white/5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 block">
+              Player Hit Rate
+            </span>
+            <div
+              className="grid grid-cols-5 bg-white/[0.03] p-1 rounded-lg gap-0.5"
+              role="group"
+              aria-label="Player hit rate"
+            >
+              {HIT_RATE_OPTIONS.map(opt => {
+                const active = hitRateFilter === opt.value;
+                return (
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => handleSelectPropType(opt.value)}
-                    className={`h-full px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                      propTypeFilter === opt.value
-                        ? 'bg-indigo-600 text-white font-semibold'
-                        : 'text-slate-400 hover:text-slate-200'
+                    onClick={() => {
+                      setHitRateFilter(opt.value);
+                      if (candidatePool.length > 0) {
+                        runGenerate({
+                          hitRateFilter: opt.value,
+                          customHitRate,
+                          keepLocks: false,
+                          preferRandomness: false,
+                        });
+                      }
+                    }}
+                    className={`py-1.5 rounded-md text-[11px] font-medium tabular-nums whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold shadow-sm'
+                        : 'text-slate-400 hover:text-[#F8FAFC] hover:bg-white/[0.04]'
                     }`}
                   >
                     {opt.label}
                   </button>
-                ))}
+                );
+              })}
+            </div>
+
+            {hitRateFilter === 'custom' && (
+              <div className="flex items-center flex-wrap gap-1.5 rounded-lg bg-white/[0.03] px-3 py-2 text-xs text-slate-400">
+                <span>At least</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={customWindowGames}
+                  value={customMinHits}
+                  onChange={e => {
+                    const nextHits = Math.max(1, Math.min(customWindowGames, Number(e.target.value) || 1));
+                    setCustomMinHits(nextHits);
+                    if (candidatePool.length > 0) {
+                      runGenerate({
+                        hitRateFilter: 'custom',
+                        customHitRate: { minHits: nextHits, windowGames: customWindowGames },
+                        keepLocks: false,
+                      });
+                    }
+                  }}
+                  aria-label="Minimum hits"
+                  className="w-11 h-7 rounded-md bg-white/[0.06] px-1.5 text-center font-mono text-xs font-medium text-[#F8FAFC] focus:outline-none focus:ring-1 focus:ring-white/25"
+                />
+                <span>of last</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  value={customWindowGames}
+                  onChange={e => {
+                    const nextWin = Math.max(1, Math.min(15, Number(e.target.value) || 5));
+                    const clampedHits = Math.min(customMinHits, nextWin);
+                    setCustomWindowGames(nextWin);
+                    setCustomMinHits(clampedHits);
+                    if (candidatePool.length > 0) {
+                      runGenerate({
+                        hitRateFilter: 'custom',
+                        customHitRate: { minHits: clampedHits, windowGames: nextWin },
+                        keepLocks: false,
+                      });
+                    }
+                  }}
+                  aria-label="Window games"
+                  className="w-11 h-7 rounded-md bg-white/[0.06] px-1.5 text-center font-mono text-xs font-medium text-[#F8FAFC] focus:outline-none focus:ring-1 focus:ring-white/25"
+                />
+                <span>games</span>
               </div>
-            </div>
+            )}
+          </div>
 
-            {/* Same-Game Legs Switch */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <label className="inline-flex items-center gap-2 h-[34px] cursor-pointer select-none">
-                  <Switch
-                    checked={allowSameGame || selectedGames.length === 1}
-                    disabled={selectedGames.length === 1}
-                    onCheckedChange={checked => {
-                      setAllowSameGame(checked);
-                      if (candidatePool.length > 0) {
-                        runGenerate({ allowSameGame: checked, keepLocks: true, preferRandomness: false });
-                      }
-                    }}
-                    className="scale-[0.82] origin-center data-[state=checked]:bg-indigo-600 data-[state=unchecked]:bg-slate-700"
-                    aria-label="Same-Game Legs"
-                  />
-                  <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
-                    Same-Game Legs
-                  </span>
-                </label>
-              </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                className="bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5"
+          {/* Game Filter (always visible) */}
+          <div className="space-y-2.5 pt-4 border-t border-white/5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 block">
+              Game
+            </span>
+            <Popover open={gamesOpen} onOpenChange={setGamesOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={`w-full h-[36px] px-3 rounded-lg border border-white/5 text-xs font-medium flex items-center justify-between gap-2 transition-colors ${
+                    selectedGames.length > 0
+                      ? 'bg-white/[0.08] text-[#F8FAFC]'
+                      : 'bg-white/[0.03] text-slate-300 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <span className="truncate">{gamesButtonLabel}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                className="w-80 max-w-[calc(100vw-2rem)] p-0 bg-[#111520] border-white/10 text-slate-200 shadow-2xl"
               >
-                {selectedGames.length === 1
-                  ? 'Automatically on when filtering to a single game.'
-                  : 'Allow multiple picks from the same game.'}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        </div>
-      </section>
+                <div className="px-3 py-2 border-b border-white/5 flex items-center justify-between">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                    Filter Games
+                  </span>
+                  {selectedGames.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedGames([]);
+                        setSelectedTeam('all');
+                        if (candidatePool.length > 0) {
+                          runGenerate({ selectedGames: [], selectedTeam: 'all', keepLocks: false });
+                        }
+                      }}
+                      className="text-xs text-slate-300 hover:text-[#F8FAFC] font-medium"
+                    >
+                      All Games
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-white/5">
+                  {groupedGames.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500 text-center">No upcoming games found.</div>
+                  ) : (
+                    groupedGames.map(group => (
+                      <div key={group.sport} className="p-1.5">
+                        <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+                          {group.sport}
+                        </div>
+                        {group.games.map(g => {
+                          const checked = selectedGames.includes(g.id);
+                          const hasProps = rawPropsByGame.has(g.id);
+                          return (
+                            <button
+                              key={g.id}
+                              type="button"
+                              onClick={() => toggleGameSelection(g.id)}
+                              className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors ${
+                                checked ? 'bg-white/[0.08] text-[#F8FAFC]' : 'hover:bg-white/[0.04] text-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-[4px] flex items-center justify-center shrink-0 transition-colors ${
+                                    checked
+                                      ? 'bg-[#F8FAFC] text-slate-950'
+                                      : 'bg-white/[0.06] ring-1 ring-white/15'
+                                  }`}
+                                >
+                                  {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+                                </span>
+                                <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
+                                <span className="text-xs truncate">
+                                  {getTeamCityName(g.awayTeam)} @ {getTeamCityName(g.homeTeam)}
+                                </span>
+                                <TeamLogoImg src={findTeamLogo(g.homeTeam, logoIndex)} name={g.homeTeam} size="xs" />
+                              </div>
+                              <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
+                                {hasProps ? `${rawPropsByGame.get(g.id)!.length}` : '—'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
 
-      {/* Main Output Area */}
-      <div className="max-w-3xl mx-auto space-y-3">
-        {/* Missing Cached Props Warning for Selected Games (always visible even when another game has props) */}
-        {!isInitialLoading && selectedGames.length > 0 && missingPropsGames.length > 0 && (
-          <div className="rounded-xl border border-amber-500/30 bg-[#0f121b] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-slate-200 leading-relaxed">
-                No cached props loaded for:{' '}
-                <span className="font-semibold text-white">
-                  {missingPropsGames.map(g => `${getTeamAbbrev(g.awayTeam)} @ ${getTeamAbbrev(g.homeTeam)}`).join(', ')}
-                </span>
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={fetchingGameProps}
-              onClick={() => handleLoadMissingProps(missingPropsGames)}
-              className="h-7 px-2.5 rounded-md border border-indigo-500/50 bg-indigo-600/15 hover:bg-indigo-600 text-indigo-200 hover:text-white text-[11px] font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-            >
-              {fetchingGameProps && <Loader2 className="w-3 h-3 animate-spin" />}
-              Fetch Missing Props
-            </button>
-          </div>
-        )}
-
-        {/* Inline Smart Fallback Notice */}
-        {matchResult && matchResult.fallbackReason && (
-          <div className="rounded-xl border border-amber-500/30 bg-[#0f121b] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-slate-200 leading-relaxed">
-                {matchResult.fallbackReason}
-              </p>
-            </div>
-            {matchResult.fallbackActions.length > 0 && (
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                {matchResult.fallbackActions.map((action, i) => (
+            {selectedGames.length === 1 && singleGameTeams.length > 0 && (
+              <div
+                className="grid grid-cols-3 rounded-lg bg-white/[0.03] p-1 gap-0.5"
+                role="group"
+                aria-label="Filter by team"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectTeam('all')}
+                  className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    selectedTeam === 'all'
+                      ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold'
+                      : 'text-slate-400 hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  Both
+                </button>
+                {singleGameTeams.map(t => (
                   <button
-                    key={`${action.type}-${i}`}
+                    key={t.abbr}
                     type="button"
-                    onClick={() => handleFallbackAction(action)}
-                    className="h-7 px-2.5 rounded-md border border-indigo-500/50 bg-indigo-600/15 hover:bg-indigo-600 text-indigo-200 hover:text-white text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap"
+                    onClick={() => handleSelectTeam(t.abbr)}
+                    className={`py-1.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors ${
+                      selectedTeam === t.abbr
+                        ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold'
+                        : 'text-slate-400 hover:text-[#F8FAFC]'
+                    }`}
                   >
-                    {action.label}
+                    {t.logo && <TeamLogoImg src={t.logo} name={t.name || t.abbr} size="xs" />}
+                    <span>{t.abbr}</span>
                   </button>
                 ))}
               </div>
             )}
           </div>
-        )}
 
-        {/* Loading / Empty / Slip List */}
-        {isInitialLoading || (gamesWithPropsCount > 0 && candidatePool.length === 0 && trendsLoading) ? (
-          <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
-            <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
-            <p className="text-xs">
-              {trendsLoading
-                ? `Evaluating L5/L10 hit rates (${trendsProgress.done}/${trendsProgress.total})...`
-                : 'Loading upcoming props...'}
-            </p>
-          </div>
-        ) : propsLoadError ? (
-          <div className="rounded-xl border border-red-500/30 bg-[#0f121b] py-12 px-6 text-center space-y-2">
-            <div className="inline-flex items-center gap-2 text-sm font-medium text-red-400">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{propsLoadError}</span>
-            </div>
-          </div>
-        ) : gamesWithPropsCount === 0 ? (
-          <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-14 px-6 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-200">
-              No cached player props found for upcoming games.
-            </p>
-            {missingPropsGames.length > 0 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={fetchingGameProps}
-                onClick={() => handleLoadMissingProps(missingPropsGames)}
-                className="border-slate-700 bg-[#141824] hover:bg-indigo-600 hover:border-indigo-500 text-slate-200 hover:text-white text-xs h-8"
-              >
-                {fetchingGameProps && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
-                Fetch Props for Upcoming Games
-              </Button>
+          {/* Primary CTA */}
+          <button
+            type="button"
+            onClick={() => runGenerate({ keepLocks: true, preferRandomness: false })}
+            disabled={isInitialLoading || candidatePool.length === 0}
+            className="w-full h-9 rounded-lg bg-[#F8FAFC] hover:bg-white text-slate-950 text-sm font-semibold tracking-tight transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Build Parlay
+          </button>
+
+          {/* Collapsible More Options */}
+          <div className="border-t border-white/5 pt-4 mt-4">
+            <button
+              type="button"
+              onClick={() => setMoreOptionsOpen(v => !v)}
+              aria-expanded={moreOptionsOpen}
+              className="w-full flex items-center justify-between gap-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span>More options</span>
+                {moreOptionsCount > 0 && (
+                  <span className="text-[11px] font-medium text-slate-300 tabular-nums">
+                    ({moreOptionsCount})
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-150 ${
+                  moreOptionsOpen ? 'rotate-180 text-slate-300' : ''
+                }`}
+              />
+            </button>
+
+            {moreOptionsOpen && (
+              <div className="mt-4 space-y-4">
+                {/* Bet Style */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 block">
+                    Bet style
+                  </span>
+                  <div
+                    className="grid grid-cols-3 rounded-lg bg-white/[0.03] p-1 gap-0.5"
+                    role="group"
+                    aria-label="Bet style"
+                  >
+                    {BEGINNER_BET_STYLE_OPTIONS.map(opt => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectPropType(opt.value)}
+                        className={`py-1.5 px-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          propTypeFilter === opt.value
+                            ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold'
+                            : 'text-slate-400 hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {opt.value === 'alt' ? 'Alternates' : opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Sleek Compact Switches */}
+                <div className="space-y-2.5 pt-1">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                    <span className="text-xs text-slate-300 leading-tight">
+                      Same-game picks
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={allowSameGame || selectedGames.length === 1}
+                      disabled={selectedGames.length === 1}
+                      onClick={() => {
+                        const checked = !allowSameGame;
+                        setAllowSameGame(checked);
+                        if (candidatePool.length > 0) {
+                          runGenerate({ allowSameGame: checked, keepLocks: true });
+                        }
+                      }}
+                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30 disabled:opacity-40 disabled:cursor-not-allowed ${
+                        allowSameGame || selectedGames.length === 1
+                          ? 'bg-emerald-500/80'
+                          : 'bg-white/10'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none block h-3 w-3 rounded-full bg-[#F8FAFC] shadow-sm transition-transform duration-150 ${
+                          allowSameGame || selectedGames.length === 1
+                            ? 'translate-x-3.5'
+                            : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                    <span className="text-xs text-slate-300 leading-tight">
+                      One pick per player
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={requireUniquePlayers}
+                      onClick={() => {
+                        const checked = !requireUniquePlayers;
+                        setRequireUniquePlayers(checked);
+                        if (candidatePool.length > 0) {
+                          runGenerate({ requireUniquePlayers: checked, keepLocks: true });
+                        }
+                      }}
+                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
+                        requireUniquePlayers
+                          ? 'bg-emerald-500/80'
+                          : 'bg-white/10'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none block h-3 w-3 rounded-full bg-[#F8FAFC] shadow-sm transition-transform duration-150 ${
+                          requireUniquePlayers
+                            ? 'translate-x-3.5'
+                            : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+              </div>
             )}
           </div>
-        ) : currentLegs.length === 0 ? (
-          <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] py-14 px-6 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-300">
-              No qualifying legs matched the current filters.
-            </p>
-            <div className="flex items-center justify-center gap-2 flex-wrap">
+        </aside>
+
+        {/* RIGHT COLUMN: Generated Parlay Card + Browse All Matching Picks */}
+        <main className="space-y-4 min-w-0">
+          {/* Missing Cached Props Notice */}
+          {!isInitialLoading && selectedGames.length > 0 && missingPropsGames.length > 0 && (
+            <div className="rounded-xl bg-amber-500/[0.06] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <p className="text-xs text-slate-300">
+                  No picks loaded for:{' '}
+                  <span className="font-medium text-[#F8FAFC]">
+                    {missingPropsGames.map(g => `${getTeamCityName(g.awayTeam)} @ ${getTeamCityName(g.homeTeam)}`).join(', ')}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={fetchingGameProps}
+                onClick={() => handleLoadMissingProps(missingPropsGames)}
+                className="h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#F8FAFC] text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                {fetchingGameProps && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Load Game Picks
+              </button>
+            </div>
+          )}
+
+          {/* Smart Fallback Banner */}
+          {matchResult && matchResult.fallbackReason && (
+            <div className="rounded-xl bg-amber-500/[0.06] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <p className="text-xs text-slate-300 leading-relaxed">{matchResult.fallbackReason}</p>
+              </div>
+              {matchResult.fallbackActions.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  {matchResult.fallbackActions.map((action, i) => (
+                    <button
+                      key={`${action.type}-${i}`}
+                      type="button"
+                      onClick={() => handleFallbackAction(action)}
+                      className="h-7 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[#F8FAFC] text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap"
+                    >
+                      {action.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Main Parlay Card */}
+          {isInitialLoading || (!matchResult && (altSnapshotsLoading || trendsLoading)) || (gamesWithPropsCount > 0 && candidatePool.length === 0 && trendsLoading) ? (
+            <div className="rounded-xl bg-white/[0.025] py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-300" />
+              <p className="text-xs">
+                {trendsLoading
+                  ? `Checking recent games (${trendsProgress.done}/${trendsProgress.total})...`
+                  : altSnapshotsLoading
+                    ? 'Loading alternate lines...'
+                    : 'Loading upcoming games and picks...'}
+              </p>
+            </div>
+          ) : propsLoadError ? (
+            <div className="rounded-xl bg-white/[0.025] py-12 px-6 text-center">
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-rose-300">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{propsLoadError}</span>
+              </div>
+            </div>
+          ) : gamesWithPropsCount === 0 ? (
+            <div className="rounded-xl bg-white/[0.025] py-14 px-6 text-center space-y-3">
+              <p className="text-sm font-medium text-slate-300">No player picks are loaded yet.</p>
+              {missingPropsGames.length > 0 && (
+                <button
+                  type="button"
+                  disabled={fetchingGameProps}
+                  onClick={() => handleLoadMissingProps(missingPropsGames)}
+                  className="h-9 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  {fetchingGameProps && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Load Upcoming Game Picks
+                </button>
+              )}
+            </div>
+          ) : currentLegs.length === 0 ? (
+            <div className="rounded-xl bg-white/[0.025] py-14 px-6 text-center space-y-3">
+              <p className="text-sm font-medium text-slate-300">
+                No picks matched these filters. Try lowering the hit rate.
+              </p>
               {hitRateFilter !== '4/5+' && (
                 <button
                   type="button"
@@ -1494,409 +2040,563 @@ export default function ParlayBuilderPage() {
                     setHitRateFilter('4/5+');
                     runGenerate({ hitRateFilter: '4/5+', keepLocks: false });
                   }}
-                  className="h-8 px-3 rounded-lg border border-indigo-500/50 bg-indigo-600/15 hover:bg-indigo-600 text-indigo-200 hover:text-white text-xs font-semibold transition-colors"
+                  className="h-8 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#F8FAFC] text-xs font-medium transition-colors"
                 >
-                  Relax to 4+ of 5
-                </button>
-              )}
-              {selectedMarket !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedMarket('all');
-                    runGenerate({ selectedMarket: 'all', keepLocks: false });
-                  }}
-                  className="h-8 px-3 rounded-lg border border-slate-700 bg-[#141824] hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors"
-                >
-                  Reset Markets
-                </button>
-              )}
-              {missingPropsGames.length > 0 && selectedGames.length > 0 && (
-                <button
-                  type="button"
-                  disabled={fetchingGameProps}
-                  onClick={() => handleLoadMissingProps(missingPropsGames)}
-                  className="h-8 px-3 rounded-lg border border-slate-700 bg-[#141824] hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors inline-flex items-center gap-1.5"
-                >
-                  {fetchingGameProps && <Loader2 className="w-3 h-3 animate-spin" />}
-                  Fetch Selected Game Props
+                  Switch to 4/5
                 </button>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] overflow-hidden">
-            {/* List Header */}
-            <div className="px-4 sm:px-5 py-2.5 bg-[#121622] border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-xs flex-wrap">
-                <span className="font-semibold text-white tabular-nums">
-                  {currentLegs.length}-Leg Trend Parlay
-                </span>
-                {matchResult && (
-                  <span
-                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border tabular-nums ${
-                      matchResult.withinTolerance
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
-                        : 'bg-amber-500/10 text-amber-400 border-amber-500/25'
-                    }`}
-                  >
-                    {matchResult.withinTolerance ? 'On Target' : 'Closest'}
+          ) : (
+            <div className="rounded-xl bg-white/[0.025] overflow-hidden">
+              {/* Minimalist Result Header */}
+              <div className="px-5 py-4 border-b border-white/5 flex flex-wrap items-baseline justify-between gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="text-2xl font-semibold tracking-tight text-[#F8FAFC] tabular-nums leading-none">
+                    {combinedDecimalDisplay}x
                   </span>
-                )}
-                {matchResult?.evRelaxedNote && (
-                  <span className="text-[11px] text-slate-400">
-                    {matchResult.evRelaxedNote}
+                  <span className="text-xs font-medium text-slate-400 tabular-nums">
+                    {currentLegs.length} {currentLegs.length === 1 ? 'Pick' : 'Picks'}
                   </span>
-                )}
-              </div>
-              <span className="text-[11px] text-slate-500 tabular-nums">
-                Target {targetMultiplier.toFixed(2)}x
-              </span>
-            </div>
-
-            {/* Leg Rows */}
-            <div className="divide-y divide-slate-800/70">
-              {currentLegs.map((leg, idx) => {
-                const isLocked = lockedIds.has(leg.id);
-                const isExpanded = expandedLegId === leg.id;
-                const teamBadge = leg.meta?.teamAbbr || '';
-                const hitLabel = getHitRatePillText(leg, hitRateFilter);
-
-                return (
-                  <div key={leg.id}>
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setExpandedLegId(isExpanded ? null : leg.id)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setExpandedLegId(isExpanded ? null : leg.id);
+                  {matchResult && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          matchResult.withinTolerance ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      <span
+                        className={
+                          matchResult.withinTolerance ? 'text-emerald-400' : 'text-amber-400'
                         }
-                      }}
-                      className={`px-4 sm:px-5 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      >
+                        {matchResult.withinTolerance ? 'On Target' : 'Closest'}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Goal {targetMultiplier.toFixed(2)}x
+                </span>
+              </div>
+
+              {/* Clean Minimalist Pick Rows */}
+              <div className="divide-y divide-white/5">
+                {currentLegs.map((leg, idx) => {
+                  const isLocked = lockedIds.has(leg.id);
+                  const isExpanded = expandedLegId === leg.id;
+                  const teamBadge = leg.meta?.teamAbbr || '';
+                  const compactHit = formatCompactHitPill(leg, hitRateFilter, customHitRate);
+                  const oddsLabel = formatOdds(leg.odds);
+                  const evCompact = `${leg.evPercent >= 0 ? '+' : ''}${leg.evPercent.toFixed(1)}% EV`;
+                  const evTextClass =
+                    leg.evPercent >= EV_THRESHOLD_GOOD
+                      ? 'text-emerald-400'
+                      : leg.evPercent >= -2
+                        ? 'text-slate-400'
+                        : 'text-rose-400';
+
+                  const trendBarCount =
+                    hitRateFilter === '8/10+' ||
+                    hitRateFilter === '9/10+' ||
+                    (hitRateFilter === 'custom' && customHitRate.windowGames > 5)
+                      ? 10
+                      : 5;
+
+                  return (
+                    <div
+                      key={leg.id}
+                      className={`transition-colors ${
                         isLocked
-                          ? 'bg-indigo-500/[0.04] border-l-2 border-l-indigo-500 pl-[14px] sm:pl-[18px]'
+                          ? 'bg-white/[0.03] border-l-2 border-l-[#F8FAFC]'
                           : isExpanded
-                            ? 'bg-slate-900/40'
-                            : 'hover:bg-slate-900/30'
+                            ? 'bg-white/[0.02]'
+                            : ''
                       }`}
                     >
-                      {/* Left: Jersey Icon + Team Badge + Player & Prop + Matchup */}
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <JerseyBadge meta={leg.meta} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {teamBadge && (
-                              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700/70 text-slate-300 leading-none shrink-0">
-                                {teamBadge}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedLegId(isExpanded ? null : leg.id)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setExpandedLegId(isExpanded ? null : leg.id);
+                          }
+                        }}
+                        className="group px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02] transition-colors focus:outline-none focus-visible:bg-white/[0.04]"
+                      >
+                        {/* Left: Jersey + Name · TEAM + Prop · Alt · Matchup */}
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <JerseyBadge meta={leg.meta} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-sm font-semibold text-[#F8FAFC] truncate">
+                                {leg.playerName}
                               </span>
-                            )}
-                            <span className="text-sm font-semibold text-slate-100 truncate">
-                              {leg.playerName}
-                            </span>
-                            <span className="text-slate-600 text-xs">•</span>
-                            <span className="text-sm font-medium text-indigo-300 truncate">
-                              {leg.displayProp}
-                            </span>
-                            {leg.isAlt && (
-                              <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25 leading-none shrink-0">
-                                ALT
-                              </span>
-                            )}
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <span
-                                  className="inline-flex items-center gap-0.5 shrink-0 text-slate-500 hover:text-indigo-400 transition-colors"
-                                  aria-label="View last 10 game log"
-                                >
-                                  <BarChart3
-                                    className={`w-3.5 h-3.5 transition-colors ${
-                                      isExpanded ? 'text-indigo-400' : 'text-slate-500'
-                                    }`}
-                                  />
-                                  <ChevronDown
-                                    className={`w-3 h-3 transition-transform duration-150 ${
-                                      isExpanded ? 'rotate-180 text-indigo-400' : 'text-slate-600'
-                                    }`}
-                                  />
+                              {teamBadge && (
+                                <span className="text-xs font-medium text-slate-500 shrink-0">
+                                  · {teamBadge}
                                 </span>
-                              </TooltipTrigger>
-                              <TooltipContent
-                                side="top"
-                                className="bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2 py-1"
-                              >
-                                View last 10
-                              </TooltipContent>
-                            </Tooltip>
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                            {leg.matchup}
-                            <span className="mx-1.5 text-slate-700">·</span>
-                            {leg.sport}
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 min-w-0 truncate">
+                              <span className="text-slate-300 truncate">{leg.displayProp}</span>
+                              {leg.isAlt && (
+                                <>
+                                  <span className="text-slate-600 shrink-0">·</span>
+                                  <span className="text-slate-500 shrink-0">Alt</span>
+                                </>
+                              )}
+                              <span className="text-slate-600 shrink-0">·</span>
+                              <span className="text-slate-500 truncate">{formatShortMatchup(leg)}</span>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      {/* Right: EV Pill | Hit-Rate Pill | Odds | Lock | Swap */}
-                      <div
-                        className="flex items-center gap-2 shrink-0"
-                        onClick={e => e.stopPropagation()}
-                      >
-                        {leg.evPercent >= EV_THRESHOLD_GOOD && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap cursor-help">
-                                +{leg.evPercent.toFixed(1)}% EV
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent
-                              side="top"
-                              className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
-                            >
-                              {formatEvTooltip(leg)}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
+                        {/* Right: Single horizontal line — Hit Rate + Odds + (Pro EV) + Ghost Icons */}
+                        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+                          <span className="text-xs font-medium text-emerald-400 tabular-nums whitespace-nowrap">
+                            {compactHit}
+                          </span>
 
-                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10 whitespace-nowrap">
-                          {hitLabel}
-                        </span>
+                          <span className="text-sm font-semibold text-[#F8FAFC] tabular-nums whitespace-nowrap min-w-[40px] text-right">
+                            {oddsLabel}
+                          </span>
 
-                        <span className="min-w-[52px] text-right text-xs font-mono font-semibold tabular-nums text-indigo-400">
-                          {formatOdds(leg.odds)}
-                        </span>
+                          {isPro && (
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={e => e.stopPropagation()}
+                                  className={`hidden sm:inline-flex items-center gap-1 text-xs font-medium tabular-nums whitespace-nowrap transition-opacity hover:opacity-80 ${evTextClass}`}
+                                >
+                                  <span>{evCompact}</span>
+                                  <Info className="w-3 h-3 opacity-60" />
+                                </button>
+                              </PopoverTrigger>
+                              <PopoverContent
+                                align="end"
+                                onClick={e => e.stopPropagation()}
+                                className="w-72 max-w-[calc(100vw-2rem)] bg-[#111520] border-white/10 text-slate-100 shadow-2xl p-3.5 space-y-1.5"
+                              >
+                                <div className="text-xs font-semibold text-[#F8FAFC]">Estimated Value</div>
+                                <p className="text-xs text-slate-300 leading-relaxed">
+                                  {formatEvTooltip(leg)}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Positive (%) means this trend hits more often than the odds imply.
+                                </p>
+                              </PopoverContent>
+                            </Popover>
+                          )}
 
-                        <Tooltip>
-                          <TooltipTrigger asChild>
+                          <div className="flex items-center gap-0.5 pl-1 border-l border-white/5">
+                            {(() => {
+                              const inSlip = betSlipPickIds.has(getLegSlipPickId(leg));
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleToggleSingleLegInSlip(leg);
+                                  }}
+                                  aria-pressed={inSlip}
+                                  aria-label={inSlip ? 'Remove pick from bet slip' : 'Add pick to bet slip'}
+                                  title={inSlip ? 'In bet slip (click to remove)' : 'Add to bet slip'}
+                                  className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                                    inSlip
+                                      ? 'text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/15'
+                                      : 'text-slate-500 hover:text-[#F8FAFC] hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {inSlip ? (
+                                    <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                                  ) : (
+                                    <Plus className="w-3.5 h-3.5" strokeWidth={2.25} />
+                                  )}
+                                </button>
+                              );
+                            })()}
+
                             <button
                               type="button"
-                              onClick={() => toggleLock(leg.id)}
-                              aria-label={isLocked ? `Unlock ${leg.playerName}` : `Lock ${leg.playerName}`}
-                              aria-pressed={isLocked}
-                              className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
-                                isLocked
-                                  ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm shadow-indigo-500/20'
-                                  : 'bg-[#141824] border-slate-700/70 text-slate-400 hover:text-white hover:border-slate-500'
-                              }`}
-                            >
-                              {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent
-                            side="top"
-                            className="bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2 py-1"
-                          >
-                            {isLocked ? 'Unlock leg' : 'Lock leg'}
-                          </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              onClick={() => handleSwapLeg(idx)}
-                              aria-label={`Swap ${leg.playerName}`}
-                              className="w-7 h-7 rounded-md border border-slate-700/70 bg-[#141824] text-slate-400 hover:text-white hover:border-indigo-500/80 hover:bg-indigo-500/10 flex items-center justify-center transition-colors"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setReplaceLegIdx(idx);
+                                setReplaceSearch('');
+                                setReplaceSort(isPro ? 'ev' : 'hit_rate');
+                              }}
+                              aria-label="Replace pick"
+                              title="Replace pick"
+                              className="h-7 w-7 rounded-md text-slate-500 hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center transition-colors"
                             >
                               <ArrowLeftRight className="w-3.5 h-3.5" />
                             </button>
-                          </TooltipTrigger>
-                          <TooltipContent
-                            side="top"
-                            className="bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2 py-1"
-                          >
-                            Swap leg
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </div>
 
-                    {/* Mobile hit-rate & EV strip when narrow */}
-                    <div className="sm:hidden px-4 pb-2.5 -mt-1 flex items-center gap-2 flex-wrap">
-                      {leg.evPercent >= EV_THRESHOLD_GOOD && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap">
-                              +{leg.evPercent.toFixed(1)}% EV
+                            <span
+                              aria-hidden="true"
+                              className={`h-7 w-5 inline-flex items-center justify-center text-slate-600 transition-all ${
+                                isExpanded
+                                  ? 'text-slate-300 opacity-100'
+                                  : 'opacity-0 group-hover:opacity-100 group-hover:text-slate-400'
+                              }`}
+                            >
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                                  isExpanded ? 'rotate-180' : ''
+                                }`}
+                              />
                             </span>
-                          </TooltipTrigger>
-                          <TooltipContent
-                            side="top"
-                            className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
-                          >
-                            {formatEvTooltip(leg)}
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10">
-                        {hitLabel}
-                      </span>
-                    </div>
-
-                    {/* Expandable Inline L5/L10 Bar Chart */}
-                    {isExpanded && (
-                      <div className="border-t border-slate-800/70">
-                        <PlayerTrendPanel
-                          athleteId={leg.meta?.athleteId}
-                          playerName={leg.playerName}
-                          matchup={leg.matchup}
-                          sport={leg.sport}
-                          marketKey={leg.marketKey}
-                          line={leg.line}
-                          side={leg.side}
-                          isAlt={leg.isAlt}
-                          initialGames={leg.games}
-                          defaultGameCount={hitRateFilter === '8/10+' ? 10 : 5}
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Slip Footer */}
-            <div className="px-4 sm:px-5 py-3.5 bg-[#121622] border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-baseline gap-2.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Combined
-                </span>
-                <span className="text-xl font-bold font-mono tabular-nums text-white">
-                  {combinedDecimalDisplay}x
-                </span>
-                <span className="text-xs text-slate-400 tabular-nums">
-                  {payoutExample}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={unlockedCount === 0}
-                  onClick={() => runGenerate({ keepLocks: true, preferRandomness: true })}
-                  className="h-9 px-3.5 border-slate-700/80 bg-[#0f121b] hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-medium rounded-lg"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                  Reroll Unlocked
-                </Button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleAddAllToSlip}
-                  className="h-9 px-4 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg"
-                >
-                  <Plus className="w-3.5 h-3.5 mr-1.5" />
-                  Add All to Slip
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Expandable Qualifying Props Pool (shows ALL qualifying legs matching current filters) */}
-        {!isInitialLoading && qualifyingCandidates.length > 0 && (
-          <div className="rounded-xl border border-slate-800/90 bg-[#0f121b] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowQualifyingPool(v => !v)}
-              className="w-full px-4 sm:px-5 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-900/40 transition-colors"
-            >
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-200">
-                  All Qualifying Props
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700/70 text-[11px] font-mono text-indigo-300 tabular-nums">
-                  {qualifyingCandidates.length}
-                </span>
-              </div>
-              <ChevronDown
-                className={`w-4 h-4 text-slate-500 transition-transform duration-150 ${
-                  showQualifyingPool ? 'rotate-180 text-indigo-400' : ''
-                }`}
-              />
-            </button>
-
-            {showQualifyingPool && (
-              <div className="border-t border-slate-800/80 max-h-96 overflow-y-auto divide-y divide-slate-800/60">
-                {qualifyingCandidates.map(c => {
-                  const onSlip = currentLegs.some(l => l.id === c.id);
-                  const hitLabel = getHitRatePillText(c, hitRateFilter);
-                  return (
-                    <div
-                      key={c.id}
-                      className={`px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 ${
-                        onSlip ? 'bg-indigo-500/[0.06]' : 'hover:bg-slate-900/30'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <JerseyBadge meta={c.meta} />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {c.meta?.teamAbbr && (
-                              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700/70 text-slate-300 leading-none">
-                                {c.meta.teamAbbr}
-                              </span>
-                            )}
-                            <span className="text-xs font-semibold text-slate-100 truncate">
-                              {c.playerName}
-                            </span>
-                            <span className="text-slate-600 text-[10px]">•</span>
-                            <span className="text-xs font-medium text-indigo-300 truncate">
-                              {c.displayProp}
-                            </span>
-                            {c.isAlt && (
-                              <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25 leading-none shrink-0">
-                                ALT
-                              </span>
-                            )}
-                            {onSlip && (
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
-                                On Slip
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                            {c.matchup} · {c.sport}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {c.evPercent >= EV_THRESHOLD_GOOD && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-nums bg-emerald-500/10 text-emerald-400 whitespace-nowrap cursor-help">
-                                +{c.evPercent.toFixed(1)}% EV
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent
-                              side="top"
-                              className="max-w-xs bg-slate-900 border-slate-700 text-slate-200 text-[11px] px-2.5 py-1.5 leading-snug"
-                            >
-                              {formatEvTooltip(c)}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
-                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-white/[0.04] text-slate-300 border border-white/10 whitespace-nowrap">
-                          {hitLabel}
-                        </span>
-                        <span className="min-w-[46px] text-right text-xs font-mono font-semibold tabular-nums text-indigo-400">
-                          {formatOdds(c.odds)}
-                        </span>
-                      </div>
+                      {/* Expandable Trend Chart */}
+                      {isExpanded && (
+                        <div className="border-t border-white/5 bg-white/[0.015]">
+                          <PlayerTrendPanel
+                            athleteId={leg.meta?.athleteId}
+                            playerName={leg.playerName}
+                            matchup={leg.matchup}
+                            sport={leg.sport}
+                            marketKey={leg.marketKey}
+                            line={leg.line}
+                            side={leg.side}
+                            isAlt={leg.isAlt}
+                            initialGames={leg.games}
+                            defaultGameCount={trendBarCount}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
+
+              {/* Clean Card Footer — Reroll + Add All to Slip aligned right */}
+              <div className="px-5 py-3.5 border-t border-white/5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={unlockedCount === 0}
+                  onClick={() => runGenerate({ keepLocks: true, preferRandomness: true })}
+                  className="h-9 px-3.5 rounded-lg text-xs font-medium text-slate-400 hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Reroll</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAddAllToSlip}
+                  className="h-9 px-4 rounded-lg bg-[#F8FAFC] hover:bg-white text-slate-950 text-xs font-semibold tracking-tight inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
+                  <span>Add All to Slip</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Standalone Browse All Matching Picks */}
+          {!isInitialLoading && qualifyingCandidates.length > 0 && (
+            <div className="rounded-xl bg-white/[0.025] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowQualifyingPool(v => !v)}
+                aria-expanded={showQualifyingPool}
+                className="w-full px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.02] transition-colors"
+              >
+                <div className="flex items-center gap-2 text-xs sm:text-sm">
+                  <span className="font-medium text-slate-200">Browse all matching picks</span>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
+                    {qualifyingCandidates.length}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-500 transition-transform duration-150 ${
+                    showQualifyingPool ? 'rotate-180 text-slate-300' : ''
+                  }`}
+                />
+              </button>
+
+              {showQualifyingPool && (
+                <div className="border-t border-white/5">
+                  <div className="px-5 py-2.5 border-b border-white/5 flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                      Sort
+                    </span>
+                    <div
+                      className="inline-flex items-center rounded-lg bg-white/[0.03] p-1 gap-0.5"
+                      role="group"
+                      aria-label="Sort matching picks"
+                    >
+                      {CANDIDATE_SORT_OPTIONS.map(opt => {
+                        const isLockedEv = opt.value === 'ev' && !isPro;
+                        const isActive = effectivePoolSort === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              if (isLockedEv) setUpgradeOpen(true);
+                              else setPoolSort(opt.value);
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap inline-flex items-center gap-1 transition-colors ${
+                              isActive
+                                ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold'
+                                : isLockedEv
+                                  ? 'text-slate-500 hover:text-slate-300'
+                                  : 'text-slate-400 hover:text-[#F8FAFC]'
+                            }`}
+                          >
+                            {isLockedEv && <Lock className="w-3 h-3 shrink-0" />}
+                            <span>{opt.value === 'ev' ? 'Best Value' : opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="max-h-96 overflow-y-auto divide-y divide-white/5">
+                    {qualifyingCandidates.map(c => {
+                      const onSlip = currentLegIds.has(c.id);
+                      const compactHit = formatCompactHitPill(c, hitRateFilter, customHitRate);
+                      const evCompact = `${c.evPercent >= 0 ? '+' : ''}${c.evPercent.toFixed(1)}% EV`;
+                      const evTextClass =
+                        c.evPercent >= EV_THRESHOLD_GOOD
+                          ? 'text-emerald-400'
+                          : c.evPercent >= -2
+                            ? 'text-slate-400'
+                            : 'text-rose-400';
+                      return (
+                        <div
+                          key={c.id}
+                          className={`px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                            onSlip ? 'bg-white/[0.03]' : 'hover:bg-white/[0.02]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <JerseyBadge meta={c.meta} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                                <span className="text-xs font-semibold text-[#F8FAFC] truncate">{c.playerName}</span>
+                                {c.meta?.teamAbbr && (
+                                  <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                                    · {c.meta.teamAbbr}
+                                  </span>
+                                )}
+                                {onSlip && (
+                                  <span className="text-[10px] font-medium text-slate-400 shrink-0">
+                                    · In Parlay
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                <span className="text-slate-300">{c.displayProp}</span>
+                                {c.isAlt && <span className="text-slate-500"> · Alt</span>}
+                                <span className="text-slate-500"> · {formatShortMatchup(c)}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="text-xs font-medium text-emerald-400 tabular-nums whitespace-nowrap">
+                              {compactHit}
+                            </span>
+                            <span className="text-xs font-semibold text-[#F8FAFC] tabular-nums whitespace-nowrap min-w-[36px] text-right">
+                              {formatOdds(c.odds)}
+                            </span>
+                            {isPro && (
+                              <Popover>
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className={`text-xs font-medium tabular-nums whitespace-nowrap hover:opacity-80 ${evTextClass}`}
+                                  >
+                                    {evCompact}
+                                  </button>
+                                </PopoverTrigger>
+                                <PopoverContent
+                                  align="end"
+                                  className="w-72 bg-[#111520] border-white/10 text-slate-100 p-3 space-y-1"
+                                >
+                                  <div className="text-xs font-semibold text-[#F8FAFC]">Estimated Value</div>
+                                  <p className="text-xs text-slate-300">{formatEvTooltip(c)}</p>
+                                </PopoverContent>
+                              </Popover>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Interactive Slide-Over Replace Pick Drawer */}
+      <Sheet open={replaceLegIdx !== null} onOpenChange={open => { if (!open) setReplaceLegIdx(null); }}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-lg p-0 flex flex-col bg-[#0c1018] border-l border-white/10 text-slate-100"
+        >
+          <SheetHeader className="px-5 py-4 border-b border-white/5 text-left space-y-1">
+            <SheetTitle className="text-base font-semibold text-[#F8FAFC]">
+              Replace Pick {replaceLegIdx !== null ? `· Leg ${replaceLegIdx + 1}` : ''}
+            </SheetTitle>
+            <SheetDescription className="text-xs text-slate-400">
+              {replacingLeg
+                ? `${replacingLeg.playerName} · ${replacingLeg.displayProp} (${formatOdds(replacingLeg.odds)})`
+                : 'Choose a pick from all matching options.'}
+            </SheetDescription>
+          </SheetHeader>
+
+          {/* Search + Sort Bar */}
+          <div className="p-4 border-b border-white/5 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={replaceSearch}
+                onChange={e => setReplaceSearch(e.target.value)}
+                placeholder="Search player, team, or stat..."
+                className="w-full h-9 pl-9 pr-8 rounded-lg bg-white/[0.04] text-xs text-[#F8FAFC] placeholder:text-slate-500 focus:outline-none focus:bg-white/[0.06] focus:ring-1 focus:ring-white/20"
+              />
+              {replaceSearch && (
+                <button
+                  type="button"
+                  onClick={() => setReplaceSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-[#F8FAFC]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="inline-flex items-center rounded-lg bg-white/[0.03] p-1 gap-0.5">
+                {[
+                  { value: 'hit_rate' as CandidateSortMode, label: 'Highest Hit Rate' },
+                  { value: 'ev' as CandidateSortMode, label: 'Best Value' },
+                  { value: 'odds_desc' as CandidateSortMode, label: 'Odds' },
+                ].map(opt => {
+                  const isLockedEv = opt.value === 'ev' && !isPro;
+                  const active = effectiveReplaceSort === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        if (isLockedEv) setUpgradeOpen(true);
+                        else setReplaceSort(opt.value);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        active
+                          ? 'bg-white/[0.12] text-[#F8FAFC] font-semibold'
+                          : isLockedEv
+                            ? 'text-slate-500 hover:text-slate-300'
+                            : 'text-slate-400 hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      {isLockedEv && <Lock className="w-3 h-3" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                {replaceCandidates.length} picks
+              </span>
+            </div>
+          </div>
+
+          {/* Scrollable Matching Picks */}
+          <div className="flex-1 overflow-y-auto divide-y divide-white/5">
+            {replaceCandidates.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No matching picks found for &ldquo;{replaceSearch}&rdquo;.
+              </div>
+            ) : (
+              replaceCandidates.map(c => {
+                const isInParlay = currentLegIds.has(c.id);
+                const compactHit = formatCompactHitPill(c, hitRateFilter, customHitRate);
+                const evCompact = `${c.evPercent >= 0 ? '+' : ''}${c.evPercent.toFixed(1)}% EV`;
+                const evTextClass =
+                  c.evPercent >= EV_THRESHOLD_GOOD
+                    ? 'text-emerald-400'
+                    : c.evPercent >= -2
+                      ? 'text-slate-400'
+                      : 'text-rose-400';
+
+                return (
+                  <div
+                    key={c.id}
+                    className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                      isInParlay ? 'bg-white/[0.02] opacity-60' : 'hover:bg-white/[0.025]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <JerseyBadge meta={c.meta} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 truncate">
+                            <span className="text-xs font-semibold text-[#F8FAFC] truncate">{c.playerName}</span>
+                            {c.meta?.teamAbbr && (
+                              <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                                · {c.meta.teamAbbr}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                            <span className="text-slate-300">{c.displayProp}</span>
+                            {c.isAlt && <span className="text-slate-500"> · Alt</span>}
+                            <span className="text-slate-500"> · {formatShortMatchup(c)}</span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 pl-10">
+                        <span className="text-[11px] font-medium text-emerald-400 tabular-nums">
+                          {compactHit}
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#F8FAFC] tabular-nums">
+                          {formatOdds(c.odds)}
+                        </span>
+                        {isPro && (
+                          <span className={`text-[11px] font-medium tabular-nums ${evTextClass}`}>
+                            {evCompact}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isInParlay ? (
+                      <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                        In Parlay
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectReplacement(c)}
+                        className="h-8 px-3 rounded-lg bg-[#F8FAFC] hover:bg-white text-slate-950 text-xs font-semibold transition-colors shrink-0"
+                      >
+                        Select
+                      </button>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
-        )}
-      </div>
+        </SheetContent>
+      </Sheet>
+
+      <ProUpgradeModal isOpen={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
     </div>
-    </TooltipProvider>
   );
 }

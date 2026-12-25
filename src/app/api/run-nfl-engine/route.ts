@@ -1,14 +1,19 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { execFile } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { promisify } from 'util';
+import { verifyApiAuth } from '@/lib/api-auth';
 
 export const dynamic = 'force-dynamic';
 
 const execFileAsync = promisify(execFile);
 
-export async function POST() {
+export async function POST(request: NextRequest) {
+    const authResult = await verifyApiAuth(request);
+    if (!authResult.authorized) {
+        return authResult.errorResponse!;
+    }
     try {
         const scriptPath = path.join(process.cwd(), 'python', 'nfl_model', 'run_nfl_engine.py');
         const env = { ...process.env, PYTHONIOENCODING: 'utf-8' };

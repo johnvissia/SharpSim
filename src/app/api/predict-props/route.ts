@@ -3,10 +3,14 @@ import { db } from '@/lib/firebase';
 import { resilientGetCollection } from '@/lib/firestore-rest';
 import { getCachedUpcomingPlayerProps } from '@/lib/player-props-cache';
 import { canSpendFirestore, recordFirestoreUsage } from '@/lib/firestore-quota';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
+    if (!(await checkProOrInternal(request))) {
+        return proRequiredResponse();
+    }
     try {
         const { props: allProps } = await getCachedUpcomingPlayerProps();
 

@@ -5,7 +5,8 @@ import type { Game } from '@/lib/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Trophy, Activity, Users, MapPin, Tv, ShieldAlert, CheckCircle2, TrendingUp, User } from 'lucide-react';
+import { Trophy, Activity, Users, MapPin, Tv, ShieldAlert, CheckCircle2, TrendingUp, User, Lock } from 'lucide-react';
+import { useProAccess } from '@/hooks/use-pro-access';
 import Image from 'next/image';
 
 interface LiveGameHubProps {
@@ -176,12 +177,13 @@ export function LiveGameHub({ game }: LiveGameHubProps) {
         return () => { isMounted = false; };
     }, [game.id, game.sport]);
 
-    // Model Pick Snapshot Details (NHL model is TBD Coming Soon)
+    // Model Pick Snapshot Details (NHL model is TBD Coming Soon; Pro-only)
+    const { isPro } = useProAccess();
     const isNhl = game.sport === 'NHL';
-    const hasModelPrediction = !isNhl && !!game.modelPrediction;
-    const modelPick = isNhl ? null : game.modelPrediction?.recommendedSide;
+    const hasModelPrediction = isPro && !isNhl && !!game.modelPrediction;
+    const modelPick = isPro && !isNhl ? game.modelPrediction?.recommendedSide : null;
     const betSignal = game.modelPrediction?.betSignal || 'MODEL PICK';
-    const projSpread = game.modelPrediction?.projectedSpread;
+    const projSpread = isPro ? game.modelPrediction?.projectedSpread : undefined;
     const vegasSpread = game.odds?.spread?.points;
 
     // Live margin calculations
@@ -352,6 +354,10 @@ export function LiveGameHub({ game }: LiveGameHubProps) {
                         <Badge className="bg-slate-800 text-amber-400/90 border-slate-700 text-xs">
                             NHL Model: TBD (Coming Soon)
                         </Badge>
+                    ) : !isPro ? (
+                        <Badge className="bg-indigo-500/20 text-indigo-200 border-indigo-500/30 text-xs inline-flex items-center gap-1">
+                            <Lock className="h-3 w-3" /> Pro
+                        </Badge>
                     ) : hasModelPrediction && (
                         <Badge className="bg-indigo-500/20 text-indigo-300 border-indigo-500/30 text-xs">
                             {betSignal}
@@ -359,7 +365,17 @@ export function LiveGameHub({ game }: LiveGameHubProps) {
                     )}
                 </CardHeader>
                 <CardContent className="p-4">
-                    {hasModelPrediction ? (
+                    {!isPro && !isNhl ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] p-4">
+                            <div className="flex items-center gap-2.5 text-sm text-slate-200">
+                                <Lock className="h-4 w-4 text-indigo-300 shrink-0" />
+                                <span>Pre-game model picks and projected spreads are locked for Pro members.</span>
+                            </div>
+                            <span className="text-xs font-semibold text-indigo-300 shrink-0">
+                                Closing Line: {vegasSpread !== undefined ? (vegasSpread > 0 ? `+${vegasSpread}` : vegasSpread) : 'Pick'} · Total {game.odds?.total?.points || 'N/A'}
+                            </span>
+                        </div>
+                    ) : hasModelPrediction ? (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
                                 <p className="text-xs text-slate-400">Pre-Game Recommendation</p>

@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { normalizeTeamName } from '@/lib/team-names';
 import { GameDetailSheet } from '@/components/dashboard/GameDetailSheet';
+import { ProLockGate } from '@/components/shared/ProLockGate';
+import { useProAccess } from '@/hooks/use-pro-access';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useToast } from '@/hooks/use-toast';
 
@@ -145,10 +147,16 @@ function ModelPageContent() {
     }
   }, [sportQuery, selectedSport]);
 
+  const { isPro, isLoading: isProLoading, user } = useProAccess();
+
   useEffect(() => {
     let cancelled = false;
 
     async function initModelPage() {
+      if (isProLoading || !isPro) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setRankedPredictions([]);
       setExpandedGameId(null);
@@ -160,9 +168,11 @@ function ModelPageContent() {
       }
 
       try {
+        const token = user ? await user.getIdToken().catch(() => null) : null;
+        const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
         const [dashRes, modelDataRes, injuriesRes] = await Promise.all([
-          fetch('/api/dashboard').catch(() => null),
-          fetch('/api/model-data').catch(() => null),
+          fetch('/api/dashboard', { headers: authHeaders }).catch(() => null),
+          fetch('/api/model-data', { headers: authHeaders }).catch(() => null),
           ['NBA', 'NFL', 'MLB', 'NHL'].includes(selectedSport)
             ? fetch(`/api/live-injuries?sport=${selectedSport}`).catch(() => null)
             : Promise.resolve(null),
@@ -267,7 +277,8 @@ function ModelPageContent() {
 
           try {
             const res = await fetch(
-              `${endpoint}${paramChar}home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`
+              `${endpoint}${paramChar}home=${encodeURIComponent(hName)}&away=${encodeURIComponent(aName)}&marketSpread=${spreadPoints}`,
+              { headers: authHeaders }
             );
             const json = await res.json();
 
@@ -341,7 +352,7 @@ function ModelPageContent() {
     return () => {
       cancelled = true;
     };
-  }, [selectedSport]);
+  }, [selectedSport, isPro, isProLoading, user]);
 
   const lockedCount = useMemo(
     () => rankedPredictions.filter(r => Boolean(r.prediction?.isLocked)).length,
@@ -828,6 +839,26 @@ function ModelPageContent() {
 }
 
 export default function ModelPage() {
+  const { isPro, isLoading } = useProAccess();
+
+  if (isLoading) {
+    return (
+      <div className="container mx-auto p-4 md:p-6 max-w-5xl space-y-4 animate-pulse">
+        <div className="h-9 w-56 bg-[#0f121b] border border-slate-800/80 rounded-lg" />
+        <div className="h-64 bg-[#0f121b] border border-slate-800/80 rounded-xl" />
+      </div>
+    );
+  }
+
+  if (!isPro) {
+    return (
+      <ProLockGate
+        title="Models Are a Pro Feature"
+        description="Upgrade to Stat Elite to unlock every game model, projected spread, and edge rating across NBA, NFL, EPL, UCL, MLB, and NCAAM."
+      />
+    );
+  }
+
   return (
     <Suspense
       fallback={

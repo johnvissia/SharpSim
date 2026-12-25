@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { collection, doc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-import { useUser, useFirestore, useMemoFirebase, useDoc } from '@/firebase';
+import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+import { useUser, useFirestore } from '@/firebase';
+import { useAppMode } from '@/context/AppModeContext';
+import { isRealMoneyBet } from '@/lib/bet-utils';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { UserBet, SportName, UserProfile } from '@/lib/types';
+import type { UserBet, SportName } from '@/lib/types';
 import { PerformanceChart } from '@/components/dashboard/PerformanceChart';
 import { cn } from '@/lib/utils';
-import Link from 'next/link';
 import Image from 'next/image';
 import {
   Accordion,
@@ -38,11 +39,17 @@ const LEAGUE_LOGOS: Record<string, string> = {
   MLS: 'https://a.espncdn.com/i/leaguelogos/soccer/500-dark/19.png',
 };
 
-function formatCurrency(val: number, showPlus = false): string {
+function formatAmount(val: number, isRealMoneyMode: boolean, showPlus = false, withUnit = false): string {
   const abs = Math.abs(val).toFixed(2);
-  if (val < 0) return `-$${abs}`;
-  if (val > 0 && showPlus) return `+$${abs}`;
-  return `$${abs}`;
+  if (isRealMoneyMode) {
+    if (val < 0) return `-$${abs}`;
+    if (val > 0 && showPlus) return `+$${abs}`;
+    return `$${abs}`;
+  }
+  const suffix = withUnit ? ' Coins' : '';
+  if (val < 0) return `-${abs}${suffix}`;
+  if (val > 0 && showPlus) return `+${abs}${suffix}`;
+  return `${abs}${suffix}`;
 }
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
@@ -81,6 +88,7 @@ function writeStatsCache(key: string, bets: UserBet[]): void {
 
 export default function StatsPage() {
   const { user, isUserLoading } = useUser();
+  const { isRealMoneyMode } = useAppMode();
   const firestore = useFirestore();
   const [selectedSport, setSelectedSport] = useState<string>('ALL');
   const [range, setRange] = useState<StatsRange>('30d');
@@ -136,11 +144,17 @@ export default function StatsPage() {
     };
   }, [user, firestore, range]);
 
-  // Dynamically build sport filter tabs from every sport present in the user's bets
+  // Strictly isolate bets to the active mode (Live real-money vs Simulation)
+  const modeBets = useMemo(() => {
+    if (!bets) return [];
+    return bets.filter(bet => isRealMoneyBet(bet) === isRealMoneyMode);
+  }, [bets, isRealMoneyMode]);
+
+  // Dynamically build sport filter tabs strictly from the active mode's bets
   const availableSports = useMemo(() => {
-    if (!bets || bets.length === 0) return [];
+    if (modeBets.length === 0) return [];
     const counts = new Map<string, number>();
-    for (const bet of bets) {
+    for (const bet of modeBets) {
       if (bet.betType === 'parlay' && Array.isArray(bet.legs) && bet.legs.length > 0) {
         const seen = new Set<string>();
         for (const leg of bet.legs) {
@@ -158,29 +172,22 @@ export default function StatsPage() {
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([sp]) => sp);
-  }, [bets]);
+  }, [modeBets]);
 
   const activeSportFilter =
     selectedSport === 'ALL' || availableSports.includes(selectedSport) ? selectedSport : 'ALL';
 
   const displayBets = useMemo(() => {
-    if (!bets) return [];
-    if (activeSportFilter === 'ALL') return bets;
-    return bets.filter(b => {
+    if (activeSportFilter === 'ALL') return modeBets;
+    return modeBets.filter(b => {
       if (b.betType === 'parlay') {
         return b.legs?.some(l => l.sport?.toUpperCase() === activeSportFilter);
       }
       return b.sport?.toUpperCase() === activeSportFilter;
     });
-  }, [bets, activeSportFilter]);
+  }, [modeBets, activeSportFilter]);
 
-  const userProfileRef = useMemoFirebase(
-    () => (user && firestore ? doc(firestore, 'users', user.uid) : null),
-    [user, firestore]
-  );
-  const { data: userProfile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
-
-  const loading = isUserLoading || isLoadingBets || isProfileLoading;
+  const loading = isUserLoading || isLoadingBets;
 
   const stats = useMemo(() => {
     const initialBreakdownStats = (): BreakdownStats => ({
@@ -345,39 +352,58 @@ export default function StatsPage() {
     });
   }, [stats.breakdown]);
 
+  // Compute betting habits strictly from the active mode's bets (never mix Live & Sim)
   const sortedPreferences = useMemo(() => {
-    if (!userProfile?.preferences) return null;
-    const p = userProfile.preferences;
-    // Recursively flatten legacy nested objects (e.g. dotted names like "J.J. McCarthy"
-    // accidentally stored as { J: { J: { " McCarthy": 1 } } }) and only keep numeric counts.
-    const flattenCounts = (
-      record: Record<string, unknown> = {},
-      prefix = '',
-      out: Record<string, number> = {}
-    ) => {
-      for (const [k, v] of Object.entries(record)) {
-        const fullKey = prefix ? `${prefix}.${k}` : k;
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          out[fullKey] = (out[fullKey] || 0) + v;
-        } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-          flattenCounts(v as Record<string, unknown>, fullKey, out);
-        }
-      }
-      return out;
+    if (modeBets.length === 0) return null;
+
+    const sportsMap: Record<string, number> = {};
+    const betTypesMap: Record<string, number> = {};
+    const teamsMap: Record<string, number> = {};
+    const playersMap: Record<string, number> = {};
+
+    const bump = (map: Record<string, number>, rawKey?: string) => {
+      const key = (rawKey || '').trim();
+      if (!key) return;
+      map[key] = (map[key] || 0) + 1;
     };
-    const sortRecord = (record: Record<string, unknown> = {}) =>
-      Object.entries(flattenCounts(record))
-        .sort((a, b) => b[1] - a[1])
+
+    const bumpTeamsFromMatchup = (matchup?: string) => {
+      if (!matchup) return;
+      const parts = matchup.split(/\s+@\s+|\s+vs\.?\s+|\s+at\s+/i);
+      if (parts.length === 2) {
+        bump(teamsMap, parts[0]);
+        bump(teamsMap, parts[1]);
+      }
+    };
+
+    for (const bet of modeBets) {
+      bump(betTypesMap, bet.betType);
+      if (bet.betType === 'parlay' && Array.isArray(bet.legs) && bet.legs.length > 0) {
+        for (const leg of bet.legs) {
+          bump(sportsMap, leg.sport);
+          bumpTeamsFromMatchup(leg.matchup);
+          if (leg.playerName) bump(playersMap, leg.playerName);
+        }
+      } else {
+        bump(sportsMap, bet.sport);
+        bumpTeamsFromMatchup(bet.matchup);
+        if (bet.playerName) bump(playersMap, bet.playerName);
+      }
+    }
+
+    const sortMap = (map: Record<string, number>) =>
+      Object.entries(map)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 5);
 
     return {
-      sports: sortRecord(p.sports),
-      betTypes: sortRecord(p.betTypes),
-      teams: sortRecord(p.teams),
-      players: sortRecord(p.players),
-      conferences: sortRecord(p.conferences),
+      sports: sortMap(sportsMap),
+      betTypes: sortMap(betTypesMap),
+      teams: sortMap(teamsMap),
+      players: sortMap(playersMap),
+      conferences: [] as Array<[string, number]>,
     };
-  }, [userProfile]);
+  }, [modeBets]);
 
   const recordText =
     stats.overall.pushes > 0
@@ -435,20 +461,22 @@ export default function StatsPage() {
               </button>
             ))}
           </div>
-          <div className="inline-flex items-center rounded-lg border border-white/10 bg-[#0d111a] p-0.5">
-            <Link
-              href="/my-picks"
-              className="rounded-md px-3.5 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-100"
-            >
-              Picks
-            </Link>
-            <Link
-              href="/stats"
-              className="rounded-md bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white"
-            >
-              Stats
-            </Link>
-          </div>
+          <span
+            className={cn(
+              'text-xs inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium',
+              isRealMoneyMode
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'
+            )}
+          >
+            <span
+              className={cn(
+                'w-2 h-2 rounded-full',
+                isRealMoneyMode ? 'bg-emerald-400' : 'bg-indigo-400'
+              )}
+            />
+            {isRealMoneyMode ? 'Live Mode' : 'Simulation Mode'}
+          </span>
         </div>
       </header>
 
@@ -490,7 +518,7 @@ export default function StatsPage() {
                   : 'text-slate-100'
             )}
           >
-            {formatCurrency(stats.overall.netProfit, true)}
+            {formatAmount(stats.overall.netProfit, isRealMoneyMode, true, true)}
           </div>
           <span className="mt-1 block text-xs text-slate-500">
             {activeSportFilter === 'ALL'
@@ -545,7 +573,7 @@ export default function StatsPage() {
             Open Bets
           </span>
           <div className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-100 tabular-nums md:text-[26px]">
-            {formatCurrency(stats.overall.activeStake)}
+            {formatAmount(stats.overall.activeStake, isRealMoneyMode, false, true)}
           </div>
           <span className="mt-1 block text-xs text-slate-500 tabular-nums">
             {pluralize(stats.overall.pending, 'pending bet')}
@@ -558,7 +586,7 @@ export default function StatsPage() {
         <div className="flex flex-col rounded-xl border border-white/10 bg-[#0d111a] p-5 lg:col-span-2">
           <h2 className="mb-4 text-sm font-semibold text-slate-100">Profit Over Time</h2>
           <div className="flex-1 min-h-[280px]">
-            <PerformanceChart data={chartData} />
+            <PerformanceChart data={chartData} isRealMoneyMode={isRealMoneyMode} />
           </div>
         </div>
 
@@ -752,7 +780,7 @@ export default function StatsPage() {
                         </div>
                       </td>
                       <td className="px-5 py-3 text-right text-slate-400 tabular-nums">
-                        {formatCurrency(avgStake)}
+                        {formatAmount(avgStake, isRealMoneyMode)}
                       </td>
                       <td className="px-5 py-3 text-right tabular-nums">
                         <span
@@ -779,7 +807,7 @@ export default function StatsPage() {
                               : 'text-slate-400'
                         )}
                       >
-                        {formatCurrency(sportStats.netProfit, true)}
+                        {formatAmount(sportStats.netProfit, isRealMoneyMode, true)}
                       </td>
                     </tr>
                   );

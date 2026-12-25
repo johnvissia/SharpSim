@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { normalizeTeamName } from '@/lib/team-names';
 import { fetchEspnSchedule } from '@/lib/espn';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
@@ -152,6 +153,9 @@ async function getPitcherRating(pitcherName: string): Promise<{ sp: number; fip:
 }
 
 export async function GET(request: NextRequest) {
+  if (!(await checkProOrInternal(request))) {
+    return proRequiredResponse();
+  }
   try {
     const { searchParams } = new URL(request.url);
     const home = searchParams.get('home') || '';

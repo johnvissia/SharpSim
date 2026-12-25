@@ -14,30 +14,39 @@ import {
 
 interface PerformanceChartProps {
   data: { date: string; units: number }[];
+  isRealMoneyMode?: boolean;
 }
 
-function formatAxisDollar(value: number): string {
-  if (!Number.isFinite(value)) return '$0';
+function formatAxisValue(value: number, isRealMoneyMode: boolean): string {
+  if (!Number.isFinite(value)) return isRealMoneyMode ? '$0' : '0';
   const rounded = Math.round(value * 100) / 100;
   const display = Number.isInteger(rounded) ? `${Math.abs(rounded)}` : Math.abs(rounded).toFixed(2);
-  if (rounded < 0) return `-$${display}`;
-  return `$${display}`;
+  if (isRealMoneyMode) {
+    return rounded < 0 ? `-$${display}` : `$${display}`;
+  }
+  return rounded < 0 ? `-${display}` : display;
 }
 
-function formatTooltipDollar(value: number): string {
+function formatTooltipValue(value: number, isRealMoneyMode: boolean): string {
   const abs = Math.abs(value).toFixed(2);
-  if (value < 0) return `-$${abs}`;
-  if (value > 0) return `+$${abs}`;
-  return '$0.00';
+  if (isRealMoneyMode) {
+    if (value < 0) return `-$${abs}`;
+    if (value > 0) return `+$${abs}`;
+    return '$0.00';
+  }
+  if (value < 0) return `-${abs} Coins`;
+  if (value > 0) return `+${abs} Coins`;
+  return '0.00 Coins';
 }
 
 interface CustomTooltipProps {
   active?: boolean;
   payload?: Array<{ value?: number }>;
   label?: string;
+  isRealMoneyMode?: boolean;
 }
 
-function ProfitTooltip({ active, payload, label }: CustomTooltipProps) {
+function ProfitTooltip({ active, payload, label, isRealMoneyMode = true }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const value = Number(payload[0]?.value ?? 0);
   const colorClass = value > 0 ? 'text-emerald-400' : value < 0 ? 'text-rose-400' : 'text-slate-100';
@@ -46,13 +55,13 @@ function ProfitTooltip({ active, payload, label }: CustomTooltipProps) {
     <div className="rounded-lg border border-white/10 bg-[#0b0f17]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
       <div className="text-[11px] font-medium text-slate-400">{label}</div>
       <div className={`mt-0.5 text-sm font-semibold tabular-nums ${colorClass}`}>
-        {formatTooltipDollar(value)}
+        {formatTooltipValue(value, isRealMoneyMode)}
       </div>
     </div>
   );
 }
 
-export function PerformanceChart({ data }: PerformanceChartProps) {
+export function PerformanceChart({ data, isRealMoneyMode = true }: PerformanceChartProps) {
   const uid = useId().replace(/:/g, '');
   const strokeGradId = `profit-stroke-${uid}`;
   const fillGradId = `profit-fill-${uid}`;
@@ -113,11 +122,11 @@ export function PerformanceChart({ data }: PerformanceChartProps) {
             axisLine={false}
             tickLine={false}
             tick={{ fill: '#94a3b8', fontSize: 11 }}
-            tickFormatter={formatAxisDollar}
+            tickFormatter={v => formatAxisValue(Number(v), isRealMoneyMode)}
             width={52}
           />
           <Tooltip
-            content={<ProfitTooltip />}
+            content={<ProfitTooltip isRealMoneyMode={isRealMoneyMode} />}
             cursor={{ stroke: 'rgba(255,255,255,0.14)', strokeWidth: 1, strokeDasharray: '3 3' }}
           />
           <ReferenceLine

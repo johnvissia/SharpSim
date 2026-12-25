@@ -2,9 +2,10 @@
 import React from 'react';
 import type { Game, Team } from '@/lib/types';
 import { Card } from '@/components/ui/card';
-import { Ticket } from 'lucide-react';
+import { Ticket, Lock } from 'lucide-react';
 import { useBetSlip, type BetSlipPick } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
+import { useProAccess } from '@/hooks/use-pro-access';
 import { sportIconMap } from '@/lib/team-logos';
 import Image from 'next/image';
 
@@ -212,9 +213,11 @@ export function GameCard({
   };
 
   const { odds, liveScore } = game;
+  const { isPro } = useProAccess();
   const homeSpreadPoints = odds?.spread?.points ?? 0;
   const awaySpreadPoints = -homeSpreadPoints;
-  const modelPick = getModelPick(game);
+  const modelPick = isPro ? getModelPick(game) : null;
+  const showLockedModelBadge = !isPro && game.sport !== 'NHL';
 
   const TeamRow = ({
     team,
@@ -367,6 +370,15 @@ export function GameCard({
         {canBet && modelPick && (
           <span className="text-[11px] font-medium text-emerald-400/90 truncate shrink-0 tabular-nums">
             Model Pick <span className="text-slate-600 mx-0.5">•</span> {modelPick.text}
+          </span>
+        )}
+        {canBet && showLockedModelBadge && (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300/90 truncate shrink-0">
+            <Lock className="h-3 w-3 shrink-0" />
+            <span>Model Pick</span>
+            <span className="rounded bg-indigo-500/20 border border-indigo-500/30 px-1 py-px text-[9px] font-bold uppercase tracking-wide text-indigo-200">
+              Pro
+            </span>
           </span>
         )}
       </div>

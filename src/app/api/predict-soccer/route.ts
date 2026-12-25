@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { getRestCollectionDocs } from '@/lib/firestore-rest';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
@@ -301,6 +302,9 @@ function generateDixonColesPrediction(
 }
 
 export async function GET(request: NextRequest) {
+  if (!(await checkProOrInternal(request))) {
+    return proRequiredResponse();
+  }
   const { searchParams } = new URL(request.url);
   const home = searchParams.get('home');
   const away = searchParams.get('away');

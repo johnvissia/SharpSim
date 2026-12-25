@@ -5,6 +5,8 @@ import { Game } from '@/lib/types';
 import { Loader2, BrainCircuit, Shield, TrendingUp } from 'lucide-react';
 import { fetchEspnSchedule } from '@/lib/espn';
 import { SoccerInsightsModal } from '@/components/dashboard/SoccerInsightsModal';
+import { ProLockGate } from '@/components/shared/ProLockGate';
+import { useProAccess } from '@/hooks/use-pro-access';
 
 interface SoccerPrediction {
   homeTeam: string;
@@ -259,18 +261,25 @@ function SoccerPredictionCard({ game, prediction, isLoading, error, rank = 1 }: 
 }
 
 export default function PremierLeaguePage() {
+  const { isPro, isLoading: isProLoading, user } = useProAccess();
   const [predictions, setPredictions] = useState<PredictionResult[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (isProLoading || !isPro) {
+      setLoading(false);
+      return;
+    }
     async function loadGames() {
       setLoading(true);
       setPredictions([]);
 
       try {
+        const token = user ? await user.getIdToken().catch(() => null) : null;
+        const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
         const [allGames, modelData] = await Promise.all([
           fetchEspnSchedule(),
-          fetch('/api/model-data').then(r => r.json()).catch(() => ({ dailyGames: [] }))
+          fetch('/api/model-data', { headers: authHeaders }).then(r => r.json()).catch(() => ({ dailyGames: [] }))
         ]);
 
         const dailyGames = modelData?.dailyGames || [];
@@ -324,7 +333,8 @@ export default function PremierLeaguePage() {
               }
 
               const res = await fetch(
-                `/api/predict-soccer?home=${encodeURIComponent(game.homeTeam.name)}&away=${encodeURIComponent(game.awayTeam.name)}&league=EPL${spreadParam}`
+                `/api/predict-soccer?home=${encodeURIComponent(game.homeTeam.name)}&away=${encodeURIComponent(game.awayTeam.name)}&league=EPL${spreadParam}`,
+                { headers: authHeaders }
               );
               const json = await res.json();
               if (!res.ok) throw new Error(json.error || 'Prediction failed');
@@ -345,7 +355,24 @@ export default function PremierLeaguePage() {
     }
 
     loadGames();
-  }, []);
+  }, [isPro, isProLoading, user]);
+
+  if (isProLoading) {
+    return (
+      <div className="container mx-auto p-8 flex items-center justify-center min-h-[40vh]">
+        <Loader2 className="w-7 h-7 animate-spin text-purple-400" />
+      </div>
+    );
+  }
+
+  if (!isPro) {
+    return (
+      <ProLockGate
+        title="Premier League Model Is Pro Only"
+        description="Upgrade to Stat Elite to unlock our Dixon-Coles soccer model and projections."
+      />
+    );
+  }
 
   return (
     <div className="container mx-auto p-4 md:p-8 relative">

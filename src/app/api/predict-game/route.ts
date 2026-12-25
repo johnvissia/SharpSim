@@ -10,6 +10,7 @@ import {
 } from '@/lib/math-utils';
 import { db } from '@/lib/firebase';
 import { nbaTeamNameToAbbreviation } from '@/lib/nba-data';
+import { checkProOrInternal, proRequiredResponse } from '@/lib/server-pro';
 
 export const dynamic = 'force-dynamic';
 
@@ -101,6 +102,9 @@ async function getTeamStats(abbrevOrName: string) {
 }
 
 export async function GET(request: NextRequest) {
+    if (!(await checkProOrInternal(request))) {
+        return proRequiredResponse();
+    }
     const { searchParams } = new URL(request.url);
     const homeName = searchParams.get('home');
     const awayName = searchParams.get('away');

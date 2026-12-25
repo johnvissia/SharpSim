@@ -55,7 +55,7 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
 
       toast({ 
         title: 'Upgrade Successful!', 
-        description: data.message || 'Welcome to Sharp Elite. All pro features are now unlocked.' 
+        description: data.message || 'Welcome to Stat Elite. All pro features are now unlocked.' 
       });
       onClose();
       window.location.reload();
@@ -82,7 +82,7 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
           <div className="w-16 h-16 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
             <Crown className="w-8 h-8 text-emerald-400" />
           </div>
-          <h2 className="text-2xl font-black text-white mb-1">Sharp Elite</h2>
+          <h2 className="text-2xl font-black text-white mb-1">Stat Elite</h2>
           <p className="text-slate-400 text-sm">Unlock predictive models and edge data</p>
         </div>
 
@@ -107,32 +107,41 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
             <div className="space-y-4">
               <div className="flex justify-between items-center bg-slate-900/50 p-3 rounded-lg border border-slate-800">
                 <span className="text-slate-300 font-semibold">One-time payment</span>
-                <span className="text-xl font-black text-white">$17.99</span>
+                <span className="text-xl font-black text-white">$11.99</span>
               </div>
-              <div className="space-y-3">
-                <input 
-                  type="text" 
-                  placeholder="Card Number" 
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-emerald-500 transition-colors"
+              <div className="space-y-3 opacity-60">
+                <input
+                  type="text"
+                  disabled
+                  readOnly
+                  placeholder="Card Number"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-slate-400 cursor-not-allowed"
                 />
                 <div className="flex gap-3">
-                  <input 
-                    type="text" 
-                    placeholder="MM/YY" 
-                    className="w-1/2 bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-emerald-500 transition-colors"
+                  <input
+                    type="text"
+                    disabled
+                    readOnly
+                    placeholder="MM/YY"
+                    className="w-1/2 bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-slate-400 cursor-not-allowed"
                   />
-                  <input 
-                    type="text" 
-                    placeholder="CVC" 
-                    className="w-1/2 bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-emerald-500 transition-colors"
+                  <input
+                    type="text"
+                    disabled
+                    readOnly
+                    placeholder="CVC"
+                    className="w-1/2 bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-slate-400 cursor-not-allowed"
                   />
                 </div>
               </div>
+              <p className="text-xs text-slate-400 text-center">
+                Card payments are coming soon. Please use a promo code to activate Stat Elite.
+              </p>
             </div>
           ) : (
             <div className="space-y-4">
               <div className="bg-slate-900/50 p-4 rounded-lg border border-slate-800 text-center">
-                <p className="text-slate-400 text-sm mb-3">Enter your Sharp Elite activation code below. (Hint: use SHARPPRO)</p>
+                <p className="text-slate-400 text-sm mb-3">Enter your Stat Elite activation code below.</p>
                 <input 
                   type="text" 
                   value={promoCode}
@@ -146,13 +155,13 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
 
           <button 
             onClick={handleUpgrade}
-            disabled={isProcessing}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-4 px-4 rounded-xl transition-all shadow-[0_0_20px_rgba(16,185,129,0.3)] flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={isProcessing || paymentMethod === 'card'}
+            className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-4 px-4 rounded-xl transition-all shadow-[0_0_20px_rgba(16,185,129,0.3)] flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-emerald-500"
           >
             {isProcessing ? (
               <><Loader2 className="w-5 h-5 animate-spin" /> Processing...</>
             ) : (
-              paymentMethod === 'card' ? 'Pay $17.99 & Upgrade' : 'Apply Code & Upgrade'
+              paymentMethod === 'card' ? 'Pay $11.99 & Upgrade (Coming Soon)' : 'Apply Code & Upgrade'
             )}
           </button>
         </div>
