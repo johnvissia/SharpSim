@@ -16,7 +16,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth, useUser } from '@/firebase';
-import { createUserWithEmailAndPassword, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, updateProfile } from 'firebase/auth';
+import { createUserWithEmailAndPassword, sendEmailVerification, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, updateProfile } from 'firebase/auth';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useToast } from '@/hooks/use-toast';
@@ -99,9 +99,18 @@ export default function SignUpPage() {
           console.warn('Could not set displayName on signup:', profileErr);
         }
       }
+      let verificationSent = false;
+      try {
+        await sendEmailVerification(userCred.user);
+        verificationSent = true;
+      } catch (verifyErr) {
+        console.warn('Could not send verification email on signup:', verifyErr);
+      }
       toast({
         title: 'Account Created',
-        description: 'Welcome to StatLoq! Your profile is ready.',
+        description: verificationSent
+          ? 'Welcome to StatLoq! We sent a verification link to your email.'
+          : 'Welcome to StatLoq! Your profile is ready.',
       });
       router.push('/dashboard');
     } catch (error: any) {

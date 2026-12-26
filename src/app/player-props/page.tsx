@@ -32,6 +32,7 @@ import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
 import { useToast } from '@/hooks/use-toast';
 import { fetchAllTeamLogos } from '@/lib/espn';
+import { normalizeTeamName } from '@/lib/team-names';
 import {
   type ActivePropSport,
   isOneSidedMarket,
@@ -692,7 +693,16 @@ export default function PlayerPropsPage() {
           Date.now() - parsed.loadedAt < TTL_MS
         ) {
           const currentNow = Date.now();
-          setGameTiles(parsed.tiles.filter(g => !isGameStarted(g.commenceTime, currentNow)));
+          const seen = new Set<string>();
+          const deduped = parsed.tiles
+            .filter(g => !isGameStarted(g.commenceTime, currentNow))
+            .filter(g => {
+              const key = `${g.sport}_${normalizeTeamName(g.awayTeam).toLowerCase().replace(/[^a-z0-9]/g, '')}_${normalizeTeamName(g.homeTeam).toLowerCase().replace(/[^a-z0-9]/g, '')}_${(g.commenceTime || '').slice(0, 10)}`;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+          setGameTiles(deduped);
           setGamesLoading(false);
           return;
         }
@@ -728,7 +738,7 @@ export default function PlayerPropsPage() {
           if (!Number.isFinite(startMs) || startMs <= currentNow || startMs > maxMs) continue;
 
           const dayKey = commenceTime.slice(0, 10);
-          const dedupeKey = `${sport}_${normalizePlayerName(awayTeam)}_${normalizePlayerName(homeTeam)}_${dayKey}`;
+          const dedupeKey = `${sport}_${normalizeTeamName(awayTeam).toLowerCase().replace(/[^a-z0-9]/g, '')}_${normalizeTeamName(homeTeam).toLowerCase().replace(/[^a-z0-9]/g, '')}_${dayKey}`;
           if (seen.has(dedupeKey)) continue;
           seen.add(dedupeKey);
 

@@ -971,7 +971,7 @@ export function GameDetailModal({ game, isOpen, onClose }: GameDetailModalProps)
 
   return (
     <>
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         onOpenAutoFocus={(e) => e.preventDefault()}
         className="w-[95vw] max-w-5xl xl:max-w-6xl max-h-[90vh] flex flex-col p-0 gap-0 bg-[#0d111a] border border-white/10 text-slate-100 overflow-hidden"

@@ -240,6 +240,100 @@ function hasCompleteMoneyline(odds?: Game['odds']): boolean {
   return Boolean(odds && (odds.moneyline?.home !== 0 || odds.moneyline?.away !== 0));
 }
 
+function isEspnBackedGame(game: Game): boolean {
+  return Boolean(game.sportSlug || game.liveScore !== undefined || game.statusState);
+}
+
+function mergeGameRecords(base: Game, incoming: Game): Game {
+  // Prefer the ESPN-backed record for identity, full team names, logos, live scores, and records.
+  const primary = isEspnBackedGame(base)
+    ? base
+    : isEspnBackedGame(incoming)
+      ? incoming
+      : base;
+  const secondary = primary === base ? incoming : base;
+
+  const primaryHasCompleteMl = hasCompleteMoneyline(primary.odds);
+  const secondaryHasCompleteMl = hasCompleteMoneyline(secondary.odds);
+  const primaryBooks = primary.allOdds?.length || 0;
+  const secondaryBooks = secondary.allOdds?.length || 0;
+
+  let chosenOdds = primary.odds;
+  let chosenAllOdds = primary.allOdds;
+  let chosenOddsApiId = primary.oddsApiId;
+
+  if (!primaryHasCompleteMl && secondaryHasCompleteMl) {
+    chosenOdds = secondary.odds;
+    chosenAllOdds = secondary.allOdds && secondary.allOdds.length > 0 ? secondary.allOdds : primary.allOdds;
+    chosenOddsApiId = secondary.oddsApiId || primary.oddsApiId;
+  } else if (primaryHasCompleteMl === secondaryHasCompleteMl) {
+    if (!chosenOdds && secondary.odds) {
+      chosenOdds = secondary.odds;
+      chosenOddsApiId = secondary.oddsApiId || chosenOddsApiId;
+    }
+    if (secondaryBooks > primaryBooks) {
+      chosenAllOdds = secondary.allOdds;
+    }
+  }
+
+  return {
+    ...primary,
+    odds: chosenOdds,
+    allOdds: chosenAllOdds,
+    oddsApiId: chosenOddsApiId || secondary.oddsApiId,
+    modelPrediction: primary.modelPrediction || secondary.modelPrediction,
+    homeTeam: {
+      ...primary.homeTeam,
+      logo: primary.homeTeam.logo || secondary.homeTeam.logo || '',
+      record: primary.homeTeam.record || secondary.homeTeam.record,
+      rank: primary.homeTeam.rank ?? secondary.homeTeam.rank,
+      conference: primary.homeTeam.conference || secondary.homeTeam.conference,
+    },
+    awayTeam: {
+      ...primary.awayTeam,
+      logo: primary.awayTeam.logo || secondary.awayTeam.logo || '',
+      record: primary.awayTeam.record || secondary.awayTeam.record,
+      rank: primary.awayTeam.rank ?? secondary.awayTeam.rank,
+      conference: primary.awayTeam.conference || secondary.awayTeam.conference,
+    },
+  };
+}
+
+function dedupeDashboardGames(games: Game[]): Game[] {
+  const byKey = new Map<string, Game>();
+  for (const game of games) {
+    const homeName = normalizeTeamName(game.homeTeam?.name || '');
+    const awayName = normalizeTeamName(game.awayTeam?.name || '');
+    const dateKey = getEtDateKeyFromIso(game.startTime || '');
+    const exactKey = `${game.sport}-${homeName}-${awayName}-${dateKey}`;
+    const startMs = new Date(game.startTime || '').getTime();
+
+    let matchKey = byKey.has(exactKey) ? exactKey : '';
+    if (!matchKey && homeName && awayName && Number.isFinite(startMs)) {
+      for (const [k, existing] of byKey.entries()) {
+        if (
+          existing.sport === game.sport &&
+          normalizeTeamName(existing.homeTeam?.name || '') === homeName &&
+          normalizeTeamName(existing.awayTeam?.name || '') === awayName
+        ) {
+          const existingMs = new Date(existing.startTime || '').getTime();
+          if (Number.isFinite(existingMs) && Math.abs(existingMs - startMs) < 24 * 60 * 60 * 1000) {
+            matchKey = k;
+            break;
+          }
+        }
+      }
+    }
+
+    if (matchKey) {
+      byKey.set(matchKey, mergeGameRecords(byKey.get(matchKey)!, game));
+    } else {
+      byKey.set(exactKey, game);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 function parseEspnOdds(
   comp: any,
   home: any,
@@ -744,8 +838,9 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
     try {
       const snap = await readSnapshot<DashboardPayload>('dashboard');
       if (snap?.data && Array.isArray(snap.data.games) && snap.data.games.length > 0) {
+        const dedupedGames = dedupeDashboardGames(snap.data.games);
         // Seed lockedGameLines only from games with real sportsbook lines (never incomplete ESPN fallbacks)
-        for (const g of snap.data.games) {
+        for (const g of dedupedGames) {
           if (!g.odds && (!g.allOdds || g.allOdds.length === 0)) continue;
           if (!g.oddsApiId && !hasCompleteMoneyline(g.odds)) continue;
           const homeName = normalizeTeamName(g.homeTeam?.name || '');
@@ -768,9 +863,11 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
         }
         return {
           ...snap.data,
+          games: dedupedGames,
           cachedAt: snap.updatedAt || snap.data.cachedAt,
           stats: {
             ...snap.data.stats,
+            totalGames: dedupedGames.length,
             firestoreDegraded: false,
           },
         };
@@ -1026,11 +1123,25 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
       predictionsMap.get(`${sportName}-${homeName}-${awayName}`);
 
     if (existing) {
+      const existingHasCompleteMl = hasCompleteMoneyline(existing.odds);
+      const lockedHasCompleteMl = hasCompleteMoneyline(locked.odds);
+      const useLockedOdds =
+        Boolean(locked.odds) &&
+        (!existing.odds || lockedHasCompleteMl || !existingHasCompleteMl);
+      const lockedAllOddsLen = locked.allOdds?.length || 0;
+      const useLockedAllOdds =
+        lockedAllOddsLen > 0 &&
+        (!existing.allOdds ||
+          existing.allOdds.length === 0 ||
+          (lockedHasCompleteMl && !existingHasCompleteMl) ||
+          (lockedHasCompleteMl === existingHasCompleteMl &&
+            lockedAllOddsLen >= existing.allOdds.length));
+
       finalGames.set(targetKey, {
         ...existing,
-        odds: locked.odds || existing.odds,
-        allOdds: locked.allOdds && locked.allOdds.length > 0 ? locked.allOdds : existing.allOdds,
-        oddsApiId: locked.id,
+        odds: useLockedOdds ? locked.odds : existing.odds,
+        allOdds: useLockedAllOdds ? locked.allOdds : existing.allOdds,
+        oddsApiId: useLockedOdds ? locked.id : (existing.oddsApiId || locked.id),
         modelPrediction: existing.modelPrediction || toLightPred(pred),
       });
     } else {
@@ -1066,13 +1177,15 @@ async function computeDashboardPayload(options?: { forceRebuildFromCollections?:
     }
   }
 
-  const games = Array.from(finalGames.values()).filter(game => {
-    if (game.sport === 'NCAAM') {
-      if (espnGameIds.has(game.id)) return true;
-      return power4TeamNames.has(game.homeTeam.name) || power4TeamNames.has(game.awayTeam.name);
-    }
-    return true;
-  });
+  const games = dedupeDashboardGames(
+    Array.from(finalGames.values()).filter(game => {
+      if (game.sport === 'NCAAM') {
+        if (espnGameIds.has(game.id)) return true;
+        return power4TeamNames.has(game.homeTeam.name) || power4TeamNames.has(game.awayTeam.name);
+      }
+      return true;
+    })
+  );
 
   return {
     games,

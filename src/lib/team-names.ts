@@ -397,13 +397,58 @@ export const teamNameMap: Record<string, string> = {
     'Cardinals': 'St. Louis Cardinals',
     'Rays': 'Tampa Bay Rays',
 
-    // Soccer Mappings
+    // Soccer Mappings (EPL / UCL / common ESPN <-> Odds API <-> PropLine variants)
     'AFC Bournemouth': 'Bournemouth',
+    'Bournemouth': 'Bournemouth',
+    'Brighton': 'Brighton and Hove Albion',
     'Brighton & Hove Albion': 'Brighton and Hove Albion',
-    'Manchester United': 'Manchester United', // just ensuring identity
+    'Brighton and Hove Albion': 'Brighton and Hove Albion',
+    'Brighton Hove Albion': 'Brighton and Hove Albion',
+    'Brentford': 'Brentford',
+    'Arsenal': 'Arsenal',
+    'Aston Villa': 'Aston Villa',
+    'Chelsea': 'Chelsea',
+    'Coventry': 'Coventry City',
+    'Coventry City': 'Coventry City',
+    'Crystal Palace': 'Crystal Palace',
+    'Everton': 'Everton',
+    'Fulham': 'Fulham',
+    'Hull': 'Hull City',
+    'Hull City': 'Hull City',
+    'Ipswich': 'Ipswich Town',
+    'Ipswich Town': 'Ipswich Town',
+    'Leeds': 'Leeds United',
+    'Leeds United': 'Leeds United',
+    'Leicester': 'Leicester City',
+    'Leicester City': 'Leicester City',
+    'Liverpool': 'Liverpool',
+    'Man City': 'Manchester City',
+    'Manchester City': 'Manchester City',
+    'Man Utd': 'Manchester United',
+    'Man United': 'Manchester United',
+    'Manchester United': 'Manchester United',
+    'Newcastle': 'Newcastle United',
     'Newcastle United': 'Newcastle United',
+    'Nottm Forest': 'Nottingham Forest',
+    'Nottingham': 'Nottingham Forest',
+    'Nottingham Forest': 'Nottingham Forest',
+    'Sunderland': 'Sunderland',
+    'Tottenham': 'Tottenham Hotspur',
+    'Tottenham Hotspur': 'Tottenham Hotspur',
+    'Wolves': 'Wolverhampton Wanderers',
+    'Wolverhampton': 'Wolverhampton Wanderers',
     'Wolverhampton Wanderers': 'Wolverhampton Wanderers',
+    'West Ham': 'West Ham United',
     'West Ham United': 'West Ham United',
+    'Southampton': 'Southampton',
+    'Burnley': 'Burnley',
+    'Sheffield Utd': 'Sheffield United',
+    'Sheffield United': 'Sheffield United',
+    'Luton': 'Luton Town',
+    'Luton Town': 'Luton Town',
+    'Norwich': 'Norwich City',
+    'Norwich City': 'Norwich City',
+    'Watford': 'Watford',
 };
 
 const mascots = [
@@ -435,20 +480,40 @@ const mascots = [
     'Mariners', 'Cardinals', 'Rays', 'Blue Jays', 'Nationals'
 ];
 
+const teamNameMapLower: Record<string, string> = {};
+for (const [k, v] of Object.entries(teamNameMap)) {
+    teamNameMapLower[k.toLowerCase()] = v;
+}
+
+function lookupTeamMap(name: string): string | undefined {
+    return teamNameMap[name] ?? teamNameMapLower[name.toLowerCase()];
+}
+
 export function normalizeTeamName(name: string): string {
     if (!name) return '';
     let processed = name.trim();
 
-    // 0. Early Override Check (Fast Path)
-    if (teamNameMap[processed]) return teamNameMap[processed];
+    // 0. Early Override Check (Fast Path, case-insensitive)
+    const earlyHit = lookupTeamMap(processed);
+    if (earlyHit) return earlyHit;
 
     // Normalize diacritics / accents (e.g., Montréal -> Montreal)
     const unaccented = processed.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    if (teamNameMap[unaccented]) return teamNameMap[unaccented];
+    const unaccentedHit = lookupTeamMap(unaccented);
+    if (unaccentedHit) return unaccentedHit;
     processed = unaccented;
 
     // 1. Standardize "St." vs "St" vs "Saint" and remove apostrophes
     processed = processed.replace(/'s\b/g, '').replace(/'/g, '');
+
+    // Strip common soccer club suffixes/prefixes (e.g. "Brentford FC", "Sunderland AFC")
+    processed = processed
+        .replace(/\s+(?:F\.?C\.?|A\.?F\.?C\.?)$/i, '')
+        .replace(/^(?:F\.?C\.?|A\.?F\.?C\.?)\s+/i, '')
+        .trim();
+
+    const strippedHit = lookupTeamMap(processed);
+    if (strippedHit) return strippedHit;
 
     // Handle "St" or "St." at the START -> "St." (e.g., St. Louis)
     if (/^St\.?\s/i.test(processed) || /^Saint\s/i.test(processed)) {
@@ -460,7 +525,8 @@ export function normalizeTeamName(name: string): string {
     }
 
     // 1.5 Special check for common abbreviations before further processing
-    if (teamNameMap[processed]) return teamNameMap[processed];
+    const abbrHit = lookupTeamMap(processed);
+    if (abbrHit) return abbrHit;
 
     // 2. Remove known mascots from the end
     // Loop twice to handle multi-word mascots or "State Mascots"
@@ -474,7 +540,8 @@ export function normalizeTeamName(name: string): string {
     }
 
     // 2.5 Check map again after mascot removal
-    if (teamNameMap[processed]) return teamNameMap[processed];
+    const mascotHit = lookupTeamMap(processed);
+    if (mascotHit) return mascotHit;
 
     // 3. Expand common abbreviations
     processed = processed
@@ -488,7 +555,8 @@ export function normalizeTeamName(name: string): string {
         .replace(/\bPenn\b\.?/g, 'Pennsylvania');
 
     // 4. Final check against override map with the "cleaned" name
-    if (teamNameMap[processed]) return teamNameMap[processed];
+    const finalHit = lookupTeamMap(processed);
+    if (finalHit) return finalHit;
 
     // 5. Special Fix for "St. Louis" vs "St Louis" consistency if map failed
     if (processed === 'St Louis') return 'St. Louis Blues';

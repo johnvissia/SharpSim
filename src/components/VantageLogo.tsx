@@ -1,77 +1,150 @@
 'use client';
-import React from 'react';
+
+import React, { useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { LogIn } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useUser } from '@/firebase';
 
+const LANDING_BG =
+  'radial-gradient(ellipse 68% 62% at 50% 44%, #19232a 0%, #0d1418 54%, #070b0d 100%)';
+
 const VantageLogo = () => {
-  const { user } = useUser();
+  const { user, isUserLoading } = useUser();
+  const router = useRouter();
+  const isAuthenticated = Boolean(user && !user.isAnonymous);
+
+  useEffect(() => {
+    if (!isUserLoading && isAuthenticated) {
+      router.replace('/dashboard');
+    }
+  }, [isUserLoading, isAuthenticated, router]);
+
+  // Avoid flashing the landing screen while checking auth or redirecting a logged-in user
+  if (isUserLoading || isAuthenticated) {
+    return (
+      <div
+        className="flex min-h-screen w-full items-center justify-center"
+        style={{ background: LANDING_BG }}
+        aria-busy="true"
+      />
+    );
+  }
 
   return (
     <div
-      style={{
-        backgroundColor: '#2C2F3E',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: 'calc(100vh - 5.5rem)',
-        width: '100%',
-        overflow: 'hidden',
-        position: 'relative',
-      }}
+      className="relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden px-6 py-12"
+      style={{ background: LANDING_BG }}
     >
-      <svg className="sports-balls" width="220" height="220" viewBox="0 0 150 150" style={{'marginBottom': '2rem'}}>
-        {/* Soccer Ball - top middle */}
-        <g className="ball-1">
-          <circle className="ball-path" cx="75" cy="45" r="28" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M75 35 L 85 42 L 81 53 L 69 53 L 65 42 Z" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M75 35 L 75 17" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M85 42 L 100 32" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M81 53 L 90 68" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M69 53 L 60 68" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M65 42 L 50 32" stroke="white" strokeWidth="1.5" fill="none" />
-        </g>
-        {/* Baseball - bottom left */}
-        <g className="ball-2">
-          <circle className="ball-path" cx="45" cy="105" r="20" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M35 88 C 45 95, 45 115, 35 122" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M55 88 C 45 95, 45 115, 55 122" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M38 95 L 41 97 M 40 105 L 43 105 M 38 115 L 41 113" stroke="white" strokeWidth="1" fill="none" />
-          <path className="ball-path" d="M52 95 L 49 97 M 50 105 L 47 105 M 52 115 L 49 113" stroke="white" strokeWidth="1" fill="none" />
-        </g>
-        {/* Football - bottom right */}
-        <g className="ball-3">
-          <path className="ball-path" d="M80 105 Q 105 80, 130 105 Q 105 130, 80 105" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M88 95 L 88 115" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M122 95 L 122 115" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M95 105 L 115 105" stroke="white" strokeWidth="1.5" fill="none" />
-          <path className="ball-path" d="M98 102 v 6 M 102 102 v 6 M 106 102 v 6 M 110 102 v 6 M 114 102 v 6" stroke="white" strokeWidth="1" fill="none" />
-        </g>
-      </svg>
+      {/* Subtle ambient glow matching the teal brand mark */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute left-1/2 top-[44%] h-[420px] w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl statloq-glow"
+        style={{
+          background:
+            'radial-gradient(circle, rgba(1, 189, 198, 0.14) 0%, rgba(1, 189, 198, 0.04) 45%, transparent 72%)',
+        }}
+      />
 
-      <svg className="signature" viewBox="0 0 500 80">
-        <text className="signature-text" x="50%" y="50%" dy=".35em" textAnchor="middle">
-          StatLoq
-        </text>
-      </svg>
+      {/* Centered Hero */}
+      <div className="relative z-10 flex w-full max-w-[440px] flex-col items-center text-center">
+        {/* Crisp white S + teal rising-bar L + white STAT LOQ wordmark */}
+        <div className="flex w-full max-w-[260px] sm:max-w-[320px] flex-col items-center select-none">
+          <div
+            className="relative w-full aspect-[529/416]"
+            role="img"
+            aria-label="Stat Loq"
+          >
+            {/* Pure white S (#FFFFFF) */}
+            <img
+              src="/statloq-s-white.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-s absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
 
-      <div className="slogan-wrapper">
-        <p className="slogan">FUTURISTIC BETTING</p>
-      </div>
+            {/* Teal L base + stem (below bar notches) */}
+            <img
+              src="/statloq-l-teal.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-l-base absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
 
-      <div className="login-button-wrapper">
-          <Button asChild size="lg">
-              <Link href={user ? "/dashboard" : "/login"}>
-                  <LogIn className="mr-2 h-5 w-5" />
-                  Enter App
-              </Link>
+            {/* 4 rising bars inside the L, growing sequentially from the stem */}
+            <img
+              src="/statloq-l-teal.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-bar statloq-anim-bar-1 absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
+            <img
+              src="/statloq-l-teal.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-bar statloq-anim-bar-2 absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
+            <img
+              src="/statloq-l-teal.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-bar statloq-anim-bar-3 absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
+            <img
+              src="/statloq-l-teal.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="statloq-anim-bar statloq-anim-bar-4 absolute inset-0 h-full w-full object-contain pointer-events-none"
+            />
+          </div>
+
+          {/* Exact white STAT LOQ wordmark */}
+          <img
+            src="/statloq-wordmark-white.png"
+            alt="STAT LOQ"
+            draggable={false}
+            className="statloq-anim-wordmark mt-[5%] w-full aspect-[529/83] object-contain pointer-events-none"
+          />
+        </div>
+
+        {/* 1-Line Value Prop */}
+        <p className="statloq-anim-subtitle mt-5 max-w-[34ch] sm:max-w-none text-sm sm:text-[15px] leading-relaxed text-slate-400">
+          Live lines, player props &amp; trained models — zero financial risk.
+        </p>
+
+        {/* CTAs */}
+        <div className="statloq-anim-cta mt-7 flex w-full flex-col items-center gap-3.5">
+          <Button
+            asChild
+            size="lg"
+            className="h-11 w-full max-w-[240px] rounded-full bg-[#01BDC6] px-8 text-sm font-bold tracking-wide text-[#07131a] shadow-[0_0_28px_rgba(1,189,198,0.26)] transition-all hover:bg-[#1ad0d9] hover:shadow-[0_0_36px_rgba(1,189,198,0.42)]"
+          >
+            <Link href="/signup">
+              Get Started
+              <ArrowRight className="ml-2 h-4 w-4" />
+            </Link>
           </Button>
+
+          <p className="text-[13px] text-slate-400">
+            Already have an account?{' '}
+            <Link
+              href="/login"
+              className="font-medium text-slate-200 underline-offset-4 transition-colors hover:text-[#01BDC6] hover:underline"
+            >
+              Log in
+            </Link>
+          </p>
+        </div>
       </div>
     </div>
   );
 };
 
 export { VantageLogo };
-

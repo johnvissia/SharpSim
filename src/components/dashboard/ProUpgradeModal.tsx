@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Crown, X, CreditCard, Gift, Loader2 } from 'lucide-react';
 import { useUser } from '@/firebase';
 import { useToast } from '@/hooks/use-toast';
@@ -68,23 +69,36 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="bg-[#1a1c23] border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden relative">
-        <button 
-          onClick={onClose}
-          className="absolute top-4 right-4 text-slate-400 hover:text-white transition-colors"
+    <DialogPrimitive.Root
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-sm pointer-events-auto data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+        <DialogPrimitive.Content
+          className="fixed left-[50%] top-[50%] z-[101] w-[calc(100%-2rem)] max-w-md translate-x-[-50%] translate-y-[-50%] bg-[#1a1c23] border border-slate-800 rounded-2xl shadow-2xl overflow-hidden pointer-events-auto focus:outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95"
         >
-          <X className="w-5 h-5" />
-        </button>
+          <DialogPrimitive.Close
+            aria-label="Close"
+            className="absolute top-4 right-4 z-10 flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+          >
+            <X className="w-5 h-5" />
+          </DialogPrimitive.Close>
 
-        {/* Header */}
-        <div className="bg-gradient-to-br from-emerald-900/30 to-slate-900 p-6 text-center border-b border-slate-800/50">
-          <div className="w-16 h-16 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
-            <Crown className="w-8 h-8 text-emerald-400" />
+          {/* Header */}
+          <div className="bg-gradient-to-br from-emerald-900/30 to-slate-900 p-6 text-center border-b border-slate-800/50">
+            <div className="w-16 h-16 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
+              <Crown className="w-8 h-8 text-emerald-400" />
+            </div>
+            <DialogPrimitive.Title className="text-2xl font-black text-white mb-1">
+              Stat Elite
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Description className="text-slate-400 text-sm">
+              Unlock predictive models and edge data
+            </DialogPrimitive.Description>
           </div>
-          <h2 className="text-2xl font-black text-white mb-1">Stat Elite</h2>
-          <p className="text-slate-400 text-sm">Unlock predictive models and edge data</p>
-        </div>
 
         {/* Content */}
         <div className="p-6 space-y-6">
@@ -165,7 +179,8 @@ export function ProUpgradeModal({ isOpen, onClose }: ProUpgradeModalProps) {
             )}
           </button>
         </div>
-      </div>
-    </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

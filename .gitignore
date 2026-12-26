@@ -57,6 +57,7 @@ check_error.js
 ocr.js
 eng.traineddata
 *.png
+!public/*.png
 
 # secrets & service accounts
 *-key.json

@@ -1,9 +1,10 @@
-import { Target } from 'lucide-react';
-
-export function Logo() {
+export function Logo({ className = 'h-7 w-auto' }: { className?: string }) {
   return (
-    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary">
-      <Target className="h-5 w-5 text-primary-foreground" />
-    </div>
+    <img
+      src="/statloq-icon-header.png"
+      alt="Stat Loq"
+      draggable={false}
+      className={className}
+    />
   );
 }

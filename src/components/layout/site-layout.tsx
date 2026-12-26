@@ -18,7 +18,6 @@ import {
   Lock,
   LogIn,
   LogOut,
-  Zap,
   Wallet,
   Gamepad2,
   Settings,
@@ -41,6 +40,7 @@ import { BetSlip } from '@/components/dashboard/BetSlip';
 import { ModelUpgradeModal } from '@/components/shared/ModelUpgradeModal';
 import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
 import { TabInstructionBanner } from '@/components/shared/TabInstructionBanner';
+import { VerifyEmailBanner } from '@/components/shared/VerifyEmailBanner';
 import { FooterDisclaimer } from '@/components/layout/FooterDisclaimer';
 
 const TOP_NAV_LINKS = [
@@ -140,23 +140,22 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
             {/* ── Brand ── */}
             <Link href="/dashboard" className="flex items-center gap-2 flex-shrink-0 group">
-              <div
-                className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-lg shadow-lg transition-all group-hover:scale-105",
-                  isRealMoneyMode
-                    ? "bg-emerald-500 shadow-emerald-500/30"
-                    : "bg-brand-500 shadow-brand-500/30"
-                )}
-              >
-                <Zap className="h-4 w-4 text-white" strokeWidth={2.5} />
-              </div>
-              <span className="text-[15px] font-bold tracking-tight text-white">
-                Stat<span
+              <img
+                src="/statloq-icon-header.png"
+                alt="Stat Loq"
+                draggable={false}
+                className="h-7 w-auto object-contain transition-transform group-hover:scale-105"
+              />
+              <span className="text-[15px] font-extrabold tracking-[0.04em] uppercase text-white">
+                Stat{' '}
+                <span
                   className={cn(
                     "transition-colors",
-                    isRealMoneyMode ? "text-emerald-400" : "text-brand-400"
+                    isRealMoneyMode ? "text-emerald-400" : "text-[#01BDC6]"
                   )}
-                >Loq</span>
+                >
+                  Loq
+                </span>
               </span>
             </Link>
 
@@ -390,7 +389,12 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
       )}
-      <main className="mx-auto max-w-[1400px] px-6 py-6">
+      <main
+        className={cn(
+          pathname === '/' ? 'w-full p-0' : 'mx-auto max-w-[1400px] px-6 py-6'
+        )}
+      >
+        {showNav && <VerifyEmailBanner />}
         {showNav && (
           <TabInstructionBanner
             dismissedGuides={userProfile?.dismissedGuides}
@@ -399,7 +403,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
         )}
         {content}
       </main>
-      <FooterDisclaimer />
+      {pathname !== '/' && <FooterDisclaimer />}
       {showNav && <BetSlip />}
       <ModelUpgradeModal
         isOpen={modelUpgradeOpen}

@@ -144,77 +144,134 @@
 }
 
 /* StatLoq Logo Animation */
-.ball-path {
-  stroke-dasharray: 250;
-  stroke-dashoffset: 250;
-  animation: draw-line 1.5s ease-in-out forwards;
+.statloq-glow {
+  opacity: 0;
+  animation: statloq-glow-in 1.2s ease-out forwards 0.35s,
+             statloq-glow-pulse 5s ease-in-out infinite 1.6s;
 }
 
-.ball-2 .ball-path { animation-delay: 0.25s; }
-.ball-3 .ball-path { animation-delay: 0.5s; }
+@keyframes statloq-glow-in {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.85); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
 
-@keyframes draw-line {
+@keyframes statloq-glow-pulse {
+  0%, 100% { opacity: 0.9; transform: translate(-50%, -50%) scale(1); }
+  50%      { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
+}
+
+.statloq-anim-s {
+  opacity: 0;
+  transform: translateX(-14px) scale(0.96);
+  animation: statloq-s-in 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.06s;
+}
+
+@keyframes statloq-s-in {
   to {
-    stroke-dashoffset: 0;
+    opacity: 1;
+    transform: translateX(0) scale(1);
   }
 }
 
-.signature-text {
-  font-family: 'Kalam', cursive;
-  font-size: 70px;
-  stroke: white;
-  stroke-width: 1;
-  fill: transparent;
-  stroke-dasharray: 950;
-  stroke-dashoffset: 950;
-  animation: write-signature 1.0s ease-in-out forwards 2.0s;
+.statloq-anim-l-base {
+  opacity: 0;
+  clip-path: inset(38.8% 0 0 0);
+  transform: translateY(10px);
+  animation: statloq-l-base-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.3s;
 }
 
-@keyframes write-signature {
+@keyframes statloq-l-base-in {
   to {
-    stroke-dashoffset: 0;
-    fill: white;
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
-.slogan-wrapper {
-  margin-top: 1rem;
-  font-family: 'Inter', sans-serif;
-  color: white;
-  letter-spacing: 0.3em;
-  font-size: 14px;
+.statloq-anim-bar {
+  will-change: clip-path, opacity;
+  filter: drop-shadow(0 0 10px rgba(1, 189, 198, 0.16));
 }
 
-.slogan {
-  overflow: hidden;
-  border-right: 2px solid white;
-  white-space: nowrap;
-  width: 0;
-  animation:
-    typing 1s steps(18, end) 3.0s forwards,
-    blink-caret .75s step-end infinite 3.0s;
+.statloq-anim-bar-1 {
+  clip-path: inset(39.6% 52.0% 60.4% 42.0%);
+  animation: statloq-bar-1-up 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.62s;
 }
 
-@keyframes typing {
-  from { width: 0 }
-  to { width: 100% }
+.statloq-anim-bar-2 {
+  clip-path: inset(39.6% 45.8% 60.4% 48.0%);
+  animation: statloq-bar-2-up 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.74s;
 }
 
-@keyframes blink-caret {
-  from, to { border-color: transparent }
-  50% { border-color: white; }
+.statloq-anim-bar-3 {
+  clip-path: inset(39.6% 39.6% 60.4% 54.2%);
+  animation: statloq-bar-3-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.86s;
 }
 
-.login-button-wrapper {
-    position: absolute;
-    bottom: -100px; /* Start off screen */
-    left: 50%;
-    transform: translateX(-50%);
-    animation: slide-up 0.5s ease-out forwards 4.0s;
+.statloq-anim-bar-4 {
+  clip-path: inset(39.6% 33.4% 60.4% 60.4%);
+  animation: statloq-bar-4-up 0.54s cubic-bezier(0.22, 1, 0.36, 1) forwards 0.98s;
 }
 
-@keyframes slide-up {
-    to {
-        bottom: 40px; /* End position on screen */
-    }
+@keyframes statloq-bar-1-up {
+  from { clip-path: inset(39.6% 52.0% 60.4% 42.0%); }
+  to   { clip-path: inset(0% 52.0% 60.4% 42.0%); }
+}
+
+@keyframes statloq-bar-2-up {
+  from { clip-path: inset(39.6% 45.8% 60.4% 48.0%); }
+  to   { clip-path: inset(0% 45.8% 60.4% 48.0%); }
+}
+
+@keyframes statloq-bar-3-up {
+  from { clip-path: inset(39.6% 39.6% 60.4% 54.2%); }
+  to   { clip-path: inset(0% 39.6% 60.4% 54.2%); }
+}
+
+@keyframes statloq-bar-4-up {
+  from { clip-path: inset(39.6% 33.4% 60.4% 60.4%); }
+  to   { clip-path: inset(0% 33.4% 60.4% 60.4%); }
+}
+
+.statloq-anim-wordmark {
+  opacity: 0;
+  transform: translateY(10px);
+  animation: statloq-fade-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards 1.05s;
+}
+
+.statloq-anim-subtitle {
+  opacity: 0;
+  transform: translateY(10px);
+  animation: statloq-fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards 1.25s;
+}
+
+.statloq-anim-cta {
+  opacity: 0;
+  transform: translateY(10px);
+  animation: statloq-fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards 1.4s;
+}
+
+@keyframes statloq-fade-up {
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statloq-glow,
+  .statloq-anim-s,
+  .statloq-anim-l-base,
+  .statloq-anim-bar,
+  .statloq-anim-wordmark,
+  .statloq-anim-subtitle,
+  .statloq-anim-cta {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .statloq-anim-l-base { clip-path: inset(38.8% 0 0 0); }
+  .statloq-anim-bar-1 { clip-path: inset(0% 52.0% 60.4% 42.0%); }
+  .statloq-anim-bar-2 { clip-path: inset(0% 45.8% 60.4% 48.0%); }
+  .statloq-anim-bar-3 { clip-path: inset(0% 39.6% 60.4% 54.2%); }
+  .statloq-anim-bar-4 { clip-path: inset(0% 33.4% 60.4% 60.4%); }
 }

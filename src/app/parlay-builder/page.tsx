@@ -39,6 +39,7 @@ import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
 import { fetchAllTeamLogos } from '@/lib/espn';
 import { nbaTeamNameToAbbreviation } from '@/lib/nba-data';
 import { nflTeamNameToAbbreviation } from '@/lib/nfl-data';
+import { normalizeTeamName } from '@/lib/team-names';
 import {
   type ActivePropSport,
   normalizePlayerName,
@@ -220,7 +221,42 @@ function formatCacheAge(loadedAt: number | null): string {
 }
 
 function normalizeTeamMatch(name: string): string {
-  return (name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normalizeTeamName(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function matchupMatchesGame(matchup: string, homeTeam: string, awayTeam: string): boolean {
+  if (!matchup) return false;
+  const hNorm = normalizeTeamMatch(homeTeam);
+  const aNorm = normalizeTeamMatch(awayTeam);
+  if (hNorm && aNorm) {
+    const parts = matchup.split(/\s+(?:@|vs\.?)\s+/i);
+    if (parts.length === 2) {
+      const p1 = normalizeTeamMatch(parts[0]);
+      const p2 = normalizeTeamMatch(parts[1]);
+      if ((p1 === aNorm && p2 === hNorm) || (p1 === hNorm && p2 === aNorm)) return true;
+    }
+    const mNorm = (matchup || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (mNorm.includes(hNorm) && mNorm.includes(aNorm)) return true;
+  }
+  const homeLast = homeTeam.toLowerCase().split(' ').pop() || '';
+  const awayLast = awayTeam.toLowerCase().split(' ').pop() || '';
+  const mLower = matchup.toLowerCase();
+  return Boolean(
+    homeLast.length > 2 && awayLast.length > 2 && mLower.includes(homeLast) && mLower.includes(awayLast)
+  );
+}
+
+function dedupeGameTiles(tiles: GameTile[]): GameTile[] {
+  const seen = new Set<string>();
+  const out: GameTile[] = [];
+  for (const g of tiles) {
+    const dayKey = (g.commenceTime || '').slice(0, 10);
+    const dedupeKey = `${g.sport}_${normalizeTeamMatch(g.awayTeam)}_${normalizeTeamMatch(g.homeTeam)}_${dayKey}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(g);
+  }
+  return out;
 }
 
 function formatCompactHitPill(
@@ -439,23 +475,10 @@ export default function ParlayBuilderPage() {
     // because some dashboard games may carry a legacy oddsApiId while props carry a PropLine ID.
     const targets: Array<{ tile: GameTile; propEventId: string }> = [];
     for (const g of games) {
-      const hNorm = normalizeTeamMatch(g.homeTeam);
-      const aNorm = normalizeTeamMatch(g.awayTeam);
-      const homeLast = g.homeTeam.toLowerCase().split(' ').pop() || '';
-      const awayLast = g.awayTeam.toLowerCase().split(' ').pop() || '';
       const matchedProp = props.find(p => {
         if (p.gameId && p.gameId === g.id) return true;
         if (p.sport && p.sport.toUpperCase() !== g.sport) return false;
-        if (!p.matchup) return false;
-        const mNorm = normalizeTeamMatch(p.matchup);
-        if (hNorm && aNorm && mNorm.includes(hNorm) && mNorm.includes(aNorm)) return true;
-        const mLower = p.matchup.toLowerCase();
-        return Boolean(
-          homeLast.length > 2 &&
-          awayLast.length > 2 &&
-          mLower.includes(homeLast) &&
-          mLower.includes(awayLast)
-        );
+        return Boolean(p.matchup && matchupMatchesGame(p.matchup, g.homeTeam, g.awayTeam));
       });
       if (matchedProp) {
         targets.push({ tile: g, propEventId: matchedProp.gameId || g.id });
@@ -528,7 +551,9 @@ export default function ParlayBuilderPage() {
           rostersSnapshotRef.current = { ...cached.rosters };
           attemptedTrendKeysRef.current = new Set(cached.attemptedKeys);
           const currentNow = Date.now();
-          const activeCachedGames = cached.games.filter(g => !isGameStarted(g.commenceTime, currentNow));
+          const activeCachedGames = dedupeGameTiles(
+            cached.games.filter(g => !isGameStarted(g.commenceTime, currentNow))
+          );
           const activeCachedProps = cached.props.filter(p => !p.commenceTime || !isGameStarted(p.commenceTime, currentNow));
           setGameTiles(activeCachedGames);
           setRawCachedProps(activeCachedProps);
@@ -591,7 +616,7 @@ export default function ParlayBuilderPage() {
           if (!Number.isFinite(startMs) || startMs <= currentNow || startMs > maxMs) continue;
 
           const dayKey = commenceTime.slice(0, 10);
-          const dedupeKey = `${sport}_${normalizePlayerName(awayTeam)}_${normalizePlayerName(homeTeam)}_${dayKey}`;
+          const dedupeKey = `${sport}_${normalizeTeamMatch(awayTeam)}_${normalizeTeamMatch(homeTeam)}_${dayKey}`;
           if (seen.has(dedupeKey)) continue;
           seen.add(dedupeKey);
 
@@ -653,19 +678,10 @@ export default function ParlayBuilderPage() {
     const matchGameId = (p: LoadedProp): string | null => {
       if (p.gameId && gamesById.has(p.gameId)) return p.gameId;
       const pSport = (p.sport || '').toUpperCase();
-      const matchupNorm = normalizeTeamMatch(p.matchup || '');
-      if (!matchupNorm) return null;
+      if (!p.matchup) return null;
       for (const g of activeGameTiles) {
         if (pSport && g.sport !== pSport) continue;
-        const hNorm = normalizeTeamMatch(g.homeTeam);
-        const aNorm = normalizeTeamMatch(g.awayTeam);
-        if (hNorm && aNorm && matchupNorm.includes(hNorm) && matchupNorm.includes(aNorm)) {
-          return g.id;
-        }
-        const homeLast = g.homeTeam.toLowerCase().split(' ').pop() || '';
-        const awayLast = g.awayTeam.toLowerCase().split(' ').pop() || '';
-        const mLower = (p.matchup || '').toLowerCase();
-        if (homeLast.length > 2 && awayLast.length > 2 && mLower.includes(homeLast) && mLower.includes(awayLast)) {
+        if (matchupMatchesGame(p.matchup, g.homeTeam, g.awayTeam)) {
           return g.id;
         }
       }
