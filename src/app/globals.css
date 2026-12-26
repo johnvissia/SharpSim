@@ -275,3 +275,174 @@
   .statloq-anim-bar-3 { clip-path: inset(0% 39.6% 60.4% 54.2%); }
   .statloq-anim-bar-4 { clip-path: inset(0% 33.4% 60.4% 60.4%); }
 }
+
+/* ============================================================================
+ * StatLoq Opening-Animation Theme (INSTANTLY REVERSIBLE)
+ * Remove `theme-statloq` from <html className="dark theme-statloq"> in
+ * src/app/layout.tsx to immediately revert the entire app to the original theme.
+ * ============================================================================ */
+html.theme-statloq {
+  --background: 200 29% 4%;        /* #070b0d */
+  --foreground: 200 20% 97%;
+
+  --card: 200 26% 8%;              /* #0f171b */
+  --card-foreground: 200 20% 97%;
+
+  --popover: 200 28% 6%;           /* #0b1215 */
+  --popover-foreground: 200 20% 97%;
+
+  --secondary: 200 23% 12%;        /* #182328 */
+  --secondary-foreground: 200 20% 95%;
+
+  --muted: 200 23% 12%;
+  --muted-foreground: 200 14% 62%;
+
+  --border: 200 23% 15%;           /* #1d2b32 */
+  --input: 200 23% 15%;
+  --ring: 183 99% 39%;             /* #01BDC6 */
+}
+
+html.theme-statloq:not(.real-money-mode) {
+  /* StatLoq Brand Teal (#01BDC6) */
+  --primary: 183 99% 39%;
+  --primary-foreground: 200 45% 6%;
+
+  --brand: 183 99% 39%;
+  --brand-50: 183 80% 95%;
+  --brand-100: 183 78% 88%;
+  --brand-200: 183 76% 76%;
+  --brand-300: 183 80% 62%;
+  --brand-400: 183 96% 45%;
+  --brand-500: 185 86% 31%;        /* #0b8793 — readable with white text */
+  --brand-600: 185 86% 27%;
+  --brand-700: 185 86% 22%;
+  --brand-800: 185 80% 17%;
+  --brand-900: 185 75% 13%;
+  --brand-950: 185 70% 8%;
+}
+
+/* Deep vignette backdrop matching the opening animation */
+html.theme-statloq body {
+  background-color: #070b0d;
+  background-image: radial-gradient(ellipse 78% 58% at 50% 0%, #19232a 0%, #0d1418 46%, #070b0d 100%);
+  background-attachment: fixed;
+}
+
+/* Subtle charcoal-teal surface harmony (keeps all existing layout/JSX intact) */
+html.theme-statloq div.min-h-screen.bg-slate-950 {
+  background-color: transparent;
+}
+html.theme-statloq .bg-slate-950 {
+  background-color: #090f12;
+}
+html.theme-statloq header.bg-slate-950\/90 {
+  background-color: rgba(7, 11, 13, 0.88);
+  border-color: rgba(30, 45, 53, 0.85);
+}
+html.theme-statloq .bg-slate-950\/95 {
+  background-color: rgba(11, 18, 21, 0.96);
+}
+html.theme-statloq .bg-slate-900\/40 {
+  background-color: rgba(15, 23, 27, 0.58);
+}
+html.theme-statloq .bg-slate-900\/50 {
+  background-color: rgba(15, 23, 27, 0.68);
+}
+html.theme-statloq .bg-slate-900\/60 {
+  background-color: rgba(15, 23, 27, 0.78);
+}
+html.theme-statloq .bg-slate-900\/70 {
+  background-color: rgba(19, 29, 34, 0.86);
+}
+html.theme-statloq .bg-slate-900\/80 {
+  background-color: rgba(17, 26, 31, 0.88);
+}
+html.theme-statloq .bg-slate-900\/90 {
+  background-color: rgba(17, 26, 31, 0.94);
+}
+html.theme-statloq .bg-slate-900 {
+  background-color: #10191e;
+}
+html.theme-statloq .bg-slate-800\/80 {
+  background-color: rgba(24, 36, 42, 0.85);
+}
+html.theme-statloq .bg-slate-800 {
+  background-color: #18242a;
+}
+html.theme-statloq .bg-\[\#1a1c23\],
+html.theme-statloq .bg-\[\#0d111a\],
+html.theme-statloq .bg-\[\#111520\],
+html.theme-statloq .bg-\[\#0f131f\] {
+  background-color: #0e161a;
+}
+html.theme-statloq .border-slate-800,
+html.theme-statloq .border-slate-800\/90,
+html.theme-statloq .border-slate-800\/80,
+html.theme-statloq .border-slate-800\/60,
+html.theme-statloq .border-slate-700,
+html.theme-statloq .border-slate-700\/60 {
+  border-color: rgba(34, 52, 60, 0.85);
+}
+html.theme-statloq .hover\:bg-slate-900\/70:hover,
+html.theme-statloq .hover\:bg-slate-900\/80:hover,
+html.theme-statloq .hover\:bg-slate-800\/80:hover,
+html.theme-statloq .hover\:bg-slate-800\/60:hover,
+html.theme-statloq .hover\:bg-slate-800:hover {
+  background-color: rgba(26, 40, 47, 0.92);
+}
+html.theme-statloq .hover\:border-slate-700:hover,
+html.theme-statloq .hover\:border-slate-600:hover {
+  border-color: rgba(1, 189, 198, 0.32);
+}
+
+/* Harmonize indigo UI accents to StatLoq teal (Real Money Mode stays emerald) */
+html.theme-statloq:not(.real-money-mode) .bg-indigo-600 {
+  background-color: #0b8793;
+}
+html.theme-statloq:not(.real-money-mode) .hover\:bg-indigo-500:hover {
+  background-color: #0ea1ae;
+}
+html.theme-statloq:not(.real-money-mode) .bg-indigo-500\/10,
+html.theme-statloq:not(.real-money-mode) .bg-indigo-500\/15,
+html.theme-statloq:not(.real-money-mode) .bg-indigo-500\/20 {
+  background-color: rgba(1, 189, 198, 0.14);
+}
+html.theme-statloq:not(.real-money-mode) .bg-indigo-900\/60 {
+  background-color: rgba(11, 74, 82, 0.55);
+}
+html.theme-statloq:not(.real-money-mode) .text-indigo-400,
+html.theme-statloq:not(.real-money-mode) .text-indigo-300 {
+  color: #26d0d8;
+}
+html.theme-statloq:not(.real-money-mode) .text-indigo-200 {
+  color: #a5f3f7;
+}
+html.theme-statloq:not(.real-money-mode) .border-indigo-500,
+html.theme-statloq:not(.real-money-mode) .border-indigo-500\/30,
+html.theme-statloq:not(.real-money-mode) .border-indigo-500\/40,
+html.theme-statloq:not(.real-money-mode) .border-indigo-700\/60,
+html.theme-statloq:not(.real-money-mode) .border-indigo-900\/30,
+html.theme-statloq:not(.real-money-mode) .border-indigo-900\/50 {
+  border-color: rgba(1, 189, 198, 0.35);
+}
+html.theme-statloq:not(.real-money-mode) .from-indigo-950\/40 {
+  --tw-gradient-from: rgba(11, 56, 63, 0.45) var(--tw-gradient-from-position);
+  --tw-gradient-to: rgba(11, 56, 63, 0) var(--tw-gradient-to-position);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
+}
+html.theme-statloq:not(.real-money-mode) .shadow-indigo-600\/30 {
+  --tw-shadow-color: rgba(1, 189, 198, 0.28);
+  --tw-shadow: var(--tw-shadow-colored);
+}
+html.theme-statloq:not(.real-money-mode) .focus\:border-indigo-500:focus,
+html.theme-statloq:not(.real-money-mode) .focus\:border-brand-500:focus {
+  border-color: #01BDC6;
+}
+
+/* Keep sticky header & solid inner-corner wrappers crisp over the vignette */
+html.theme-statloq header > div > div.bg-slate-950 {
+  background-color: rgba(7, 11, 13, 0.92);
+}
+html.theme-statloq .bg-slate-950\/80 {
+  background-color: rgba(7, 11, 13, 0.82);
+}

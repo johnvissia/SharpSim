@@ -20,6 +20,9 @@ export function TeamLogoImg({
   size?: 'xs' | 'sm' | 'md';
 }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const dim = size === 'xs' ? 'w-3.5 h-3.5' : size === 'sm' ? 'w-5 h-5' : 'w-6 h-6';
   const initials = (name || '?')
     .split(/\s+/)

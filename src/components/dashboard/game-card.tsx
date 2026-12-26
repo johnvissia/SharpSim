@@ -255,6 +255,7 @@ export function GameCard({
                 alt={team.name}
                 width={showScore ? 24 : 28}
                 height={showScore ? 24 : 28}
+                unoptimized
                 className={`${showScore ? 'w-6 h-6' : 'w-7 h-7'} object-contain`}
               />
             ) : (

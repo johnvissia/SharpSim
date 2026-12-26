@@ -5,6 +5,7 @@ import { GameCard } from '@/components/dashboard/game-card';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser } from '@/firebase';
 import { useProAccess } from '@/hooks/use-pro-access';
+import { useRetroLogos } from '@/context/RetroLogosContext';
 import {
   collection,
   doc,
@@ -13,9 +14,7 @@ import {
   limit,
   query,
   where,
-  updateDoc,
-  arrayUnion,
-  arrayRemove,
+  setDoc,
 } from 'firebase/firestore';
 import type { Game, UserBet, UserProfile } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -190,19 +189,23 @@ function persistDashboardCache(cache: ClientDashboardCache): void {
 }
 
 function readPersistedUserMeta(uid: string): ClientUserMetaCache | null {
-  if (clientUserMetaCache && clientUserMetaCache.uid === uid) return clientUserMetaCache;
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(USER_META_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ClientUserMetaCache;
-    if (parsed?.uid === uid && typeof parsed.fetchedAt === 'number') {
-      clientUserMetaCache = parsed;
-      return parsed;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(USER_META_STORAGE_KEY);
+      if (!raw) {
+        clientUserMetaCache = null;
+        return null;
+      }
+      const parsed = JSON.parse(raw) as ClientUserMetaCache;
+      if (parsed?.uid === uid && typeof parsed.fetchedAt === 'number') {
+        clientUserMetaCache = parsed;
+        return parsed;
+      }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Ignore
   }
+  if (clientUserMetaCache && clientUserMetaCache.uid === uid) return clientUserMetaCache;
   return null;
 }
 
@@ -303,8 +306,8 @@ export default function DashboardPage() {
   );
 
   const [favoriteTeams, setFavoriteTeams] = useState<string[]>(() => clientUserMetaCache?.favoriteTeams || []);
-  const [profileFavoriteLeagues, setProfileFavoriteLeagues] = useState<string[]>(
-    () => clientUserMetaCache?.favoriteLeagues || []
+  const [profileFavoriteLeagues, setProfileFavoriteLeagues] = useState<string[] | null>(
+    () => (Array.isArray(clientUserMetaCache?.favoriteLeagues) ? clientUserMetaCache!.favoriteLeagues : null)
   );
   const [activeBetGameIdsArray, setActiveBetGameIdsArray] = useState<string[]>(
     () => clientUserMetaCache?.activeBetGameIds || []
@@ -314,6 +317,7 @@ export default function DashboardPage() {
   const firestore = useFirestore();
   const { user, isUserLoading } = useUser();
   const { isPro } = useProAccess();
+  const { getTeamLogo } = useRetroLogos();
   const router = useRouter();
   const { toast } = useToast();
 
@@ -476,7 +480,7 @@ export default function DashboardPage() {
     Promise.all([userDocPromise, pendingBetsPromise]).then(([profile, pendingBets]) => {
       if (cancelled) return;
       const favTeams = profile?.favoriteTeams || [];
-      const favLeagues = profile?.favoriteLeagues || [];
+      const favLeagues = Array.isArray(profile?.favoriteLeagues) ? profile.favoriteLeagues : [];
       const betGameIds = extractActiveBetGameIds(pendingBets);
 
       persistUserMeta({
@@ -489,6 +493,12 @@ export default function DashboardPage() {
 
       setFavoriteTeams(favTeams);
       setProfileFavoriteLeagues(favLeagues);
+      setLocalFavoriteLeagues(favLeagues);
+      try {
+        localStorage.setItem('statloq_favorite_leagues', JSON.stringify(favLeagues));
+      } catch {
+        // Ignore storage errors
+      }
       setActiveBetGameIdsArray(betGameIds);
     });
 
@@ -499,30 +509,52 @@ export default function DashboardPage() {
 
   const activeBetGameIds = useMemo(() => new Set(activeBetGameIdsArray), [activeBetGameIdsArray]);
 
+  const SOCCER_LEAGUES = useMemo(() => ['EPL', 'MLS', 'UCL'], []);
+
   const favoriteLeagues = useMemo(
-    () => Array.from(new Set([...profileFavoriteLeagues, ...localFavoriteLeagues])),
+    () => (profileFavoriteLeagues !== null ? profileFavoriteLeagues : localFavoriteLeagues),
     [profileFavoriteLeagues, localFavoriteLeagues]
   );
+
+  const isLeagueFavorited = (league: string): boolean => {
+    if (league === 'Soccer') {
+      return favoriteLeagues.includes('Soccer') || SOCCER_LEAGUES.some(s => favoriteLeagues.includes(s));
+    }
+    return favoriteLeagues.includes(league) || (SOCCER_LEAGUES.includes(league) && favoriteLeagues.includes('Soccer'));
+  };
 
   const handleToggleFavoriteLeague = async (league: string, e?: React.MouseEvent) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    const isCurrentlyFavorite = favoriteLeagues.includes(league);
-    const updated = isCurrentlyFavorite
-      ? favoriteLeagues.filter(l => l !== league)
-      : [...favoriteLeagues, league];
+    const isCurrentlyFavorite = isLeagueFavorited(league);
+    let updated: string[];
+    if (league === 'Soccer') {
+      updated = isCurrentlyFavorite
+        ? favoriteLeagues.filter(l => l !== 'Soccer' && !SOCCER_LEAGUES.includes(l))
+        : Array.from(new Set([...favoriteLeagues.filter(l => l !== 'Soccer'), ...SOCCER_LEAGUES]));
+    } else if (isCurrentlyFavorite) {
+      // If 'Soccer' was previously saved as a wildcard, expand it to the remaining soccer leagues
+      const base =
+        SOCCER_LEAGUES.includes(league) && favoriteLeagues.includes('Soccer')
+          ? Array.from(new Set([...favoriteLeagues.filter(l => l !== 'Soccer'), ...SOCCER_LEAGUES]))
+          : favoriteLeagues;
+      updated = base.filter(l => l !== league);
+    } else {
+      updated = Array.from(new Set([...favoriteLeagues, league]));
+    }
 
     setLocalFavoriteLeagues(updated);
-    setProfileFavoriteLeagues(prev =>
-      isCurrentlyFavorite ? prev.filter(l => l !== league) : Array.from(new Set([...prev, league]))
-    );
-    if (clientUserMetaCache && user && clientUserMetaCache.uid === user.uid) {
-      clientUserMetaCache = {
-        ...clientUserMetaCache,
+    setProfileFavoriteLeagues(updated);
+    if (user) {
+      persistUserMeta({
+        uid: user.uid,
+        favoriteTeams,
         favoriteLeagues: updated,
-      };
+        activeBetGameIds: activeBetGameIdsArray,
+        fetchedAt: Date.now(),
+      });
     }
 
     try {
@@ -541,9 +573,7 @@ export default function DashboardPage() {
     if (user && firestore) {
       try {
         const userRef = doc(firestore, 'users', user.uid);
-        await updateDoc(userRef, {
-          favoriteLeagues: isCurrentlyFavorite ? arrayRemove(league) : arrayUnion(league),
-        });
+        await setDoc(userRef, { favoriteLeagues: updated }, { merge: true });
       } catch (err) {
         console.warn('Failed to update favoriteLeagues in Firestore:', err);
       }
@@ -561,7 +591,7 @@ export default function DashboardPage() {
         if (selectedCategory === 'Favorites') {
           const isFavTeam =
             favoriteTeams.includes(game.homeTeam.name) || favoriteTeams.includes(game.awayTeam.name);
-          const isFavLeague = favoriteLeagues.includes(game.sport);
+          const isFavLeague = isLeagueFavorited(game.sport);
           if (!isFavTeam && !isFavLeague) return false;
         } else if (selectedCategory !== 'All') {
           if (selectedCategory === 'Soccer') {
@@ -594,13 +624,13 @@ export default function DashboardPage() {
       })
       .sort((a, b) => {
         const isFavA =
-          favoriteLeagues.includes(a.sport) ||
+          isLeagueFavorited(a.sport) ||
           favoriteTeams.includes(a.homeTeam.name) ||
           favoriteTeams.includes(a.awayTeam.name);
         const isPriorityFavA = isFavA && new Date(a.startTime).toLocaleDateString('en-CA') === todayStr;
 
         const isFavB =
-          favoriteLeagues.includes(b.sport) ||
+          isLeagueFavorited(b.sport) ||
           favoriteTeams.includes(b.homeTeam.name) ||
           favoriteTeams.includes(b.awayTeam.name);
         const isPriorityFavB = isFavB && new Date(b.startTime).toLocaleDateString('en-CA') === todayStr;
@@ -622,6 +652,16 @@ export default function DashboardPage() {
           return new Date(b.startTime).getTime() - new Date(a.startTime).getTime();
         }
         return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+      })
+      .map(game => {
+        const homeLogo = getTeamLogo(game.homeTeam.name, game.sport, game.homeTeam.logo);
+        const awayLogo = getTeamLogo(game.awayTeam.name, game.sport, game.awayTeam.logo);
+        if (homeLogo === game.homeTeam.logo && awayLogo === game.awayTeam.logo) return game;
+        return {
+          ...game,
+          homeTeam: { ...game.homeTeam, logo: homeLogo },
+          awayTeam: { ...game.awayTeam, logo: awayLogo },
+        };
       });
   }, [
     mergedGames,
@@ -633,6 +673,7 @@ export default function DashboardPage() {
     favoriteLeagues,
     selectedDateOffset,
     dateOptions,
+    getTeamLogo,
   ]);
 
   const groupedGames = useMemo(() => {
@@ -675,7 +716,7 @@ export default function DashboardPage() {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
             {['All', 'Favorites', 'NBA', 'NCAAM', 'MLB', 'NHL', 'NFL', 'Soccer'].map(sport => {
-              const isFav = favoriteLeagues.includes(sport);
+              const isFav = isLeagueFavorited(sport);
               const isSelected = selectedCategory === sport;
               const isSpecial = sport === 'All' || sport === 'Favorites';
 
@@ -772,7 +813,7 @@ export default function DashboardPage() {
         {selectedCategory === 'Soccer' && (
           <div className="inline-flex items-center gap-0.5 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 border border-slate-800 rounded-lg w-fit max-w-full">
             {['All', 'EPL', 'MLS', 'UCL'].map(league => {
-              const isFav = favoriteLeagues.includes(league);
+              const isFav = isLeagueFavorited(league);
               const isSelected = selectedSoccerLeague === league;
               return (
                 <div key={league} className="group relative inline-flex items-center shrink-0">

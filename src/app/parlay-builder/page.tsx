@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/sheet';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
+import { useRetroLogos } from '@/context/RetroLogosContext';
 import { useToast } from '@/hooks/use-toast';
 import { useProAccess } from '@/hooks/use-pro-access';
 import { ProUpgradeModal } from '@/components/dashboard/ProUpgradeModal';
@@ -342,6 +343,7 @@ export default function ParlayBuilderPage() {
   const { toast } = useToast();
   const { picks: betSlipPicks, addPick, addPicks } = useBetSlip();
   const { formatOdds } = useOddsFormat();
+  const { getTeamLogo } = useRetroLogos();
   const { isPro } = useProAccess();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
@@ -929,8 +931,8 @@ export default function ParlayBuilderPage() {
     const byAbbr = new Map<string, { abbr: string; logo?: string | null; name?: string; isAway?: boolean; isHome?: boolean }>();
     const awayNorm = g ? normalizeLogoKey(g.awayTeam) : '';
     const homeNorm = g ? normalizeLogoKey(g.homeTeam) : '';
-    const awayLogo = g ? findTeamLogo(g.awayTeam, logoIndex) : null;
-    const homeLogo = g ? findTeamLogo(g.homeTeam, logoIndex) : null;
+    const awayLogo = g ? getTeamLogo(g.awayTeam, g.sport, findTeamLogo(g.awayTeam, logoIndex)) : null;
+    const homeLogo = g ? getTeamLogo(g.homeTeam, g.sport, findTeamLogo(g.homeTeam, logoIndex)) : null;
 
     for (const c of candidatePool) {
       if (c.gameId !== targetGameId) continue;
@@ -1366,13 +1368,13 @@ export default function ParlayBuilderPage() {
       homeTeam: {
         id: '',
         name: leg.homeTeam,
-        logo: findTeamLogo(leg.homeTeam, logoIndex) || '',
+        logo: getTeamLogo(leg.homeTeam, leg.sport, findTeamLogo(leg.homeTeam, logoIndex)),
         players: [],
       },
       awayTeam: {
         id: '',
         name: leg.awayTeam,
-        logo: findTeamLogo(leg.awayTeam, logoIndex) || '',
+        logo: getTeamLogo(leg.awayTeam, leg.sport, findTeamLogo(leg.awayTeam, logoIndex)),
         players: [],
       },
     },
@@ -1773,11 +1775,11 @@ export default function ParlayBuilderPage() {
                                 >
                                   {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
                                 </span>
-                                <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
+                                <TeamLogoImg src={getTeamLogo(g.awayTeam, g.sport, findTeamLogo(g.awayTeam, logoIndex))} name={g.awayTeam} size="xs" />
                                 <span className="text-xs truncate">
                                   {getTeamCityName(g.awayTeam)} @ {getTeamCityName(g.homeTeam)}
                                 </span>
-                                <TeamLogoImg src={findTeamLogo(g.homeTeam, logoIndex)} name={g.homeTeam} size="xs" />
+                                <TeamLogoImg src={getTeamLogo(g.homeTeam, g.sport, findTeamLogo(g.homeTeam, logoIndex))} name={g.homeTeam} size="xs" />
                               </div>
                               <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
                                 {hasProps ? `${rawPropsByGame.get(g.id)!.length}` : '—'}

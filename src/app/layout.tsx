@@ -6,6 +6,7 @@ import { FirebaseClientProvider } from '@/firebase/client-provider';
 import { BetSlipProvider } from '@/context/BetSlipContext';
 import { AppModeProvider } from '@/context/AppModeContext';
 import { OddsFormatProvider } from '@/context/OddsFormatContext';
+import { RetroLogosProvider } from '@/context/RetroLogosContext';
 import { ActivityTracker } from '@/components/analytics/ActivityTracker';
 
 export const viewport: Viewport = {
@@ -55,7 +56,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark theme-statloq">
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
@@ -69,9 +70,11 @@ export default function RootLayout({
           <ActivityTracker />
           <AppModeProvider>
             <OddsFormatProvider>
-              <BetSlipProvider>
-                <SiteLayout>{children}</SiteLayout>
-              </BetSlipProvider>
+              <RetroLogosProvider>
+                <BetSlipProvider>
+                  <SiteLayout>{children}</SiteLayout>
+                </BetSlipProvider>
+              </RetroLogosProvider>
             </OddsFormatProvider>
           </AppModeProvider>
         </FirebaseClientProvider>

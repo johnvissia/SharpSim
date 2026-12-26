@@ -108,6 +108,7 @@ export function MainLinesView({ game }: { game: Game }) {
               alt={awayTeam.name}
               width={22}
               height={22}
+              unoptimized
               className="h-5 w-5 object-contain shrink-0"
             />
           ) : (
@@ -208,6 +209,7 @@ export function MainLinesView({ game }: { game: Game }) {
               alt={homeTeam.name}
               width={22}
               height={22}
+              unoptimized
               className="h-5 w-5 object-contain shrink-0"
             />
           ) : (

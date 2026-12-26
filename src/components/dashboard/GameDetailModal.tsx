@@ -327,7 +327,7 @@ function LiveBoxScoreSection({ game }: { game: Game }) {
             <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-300 pb-2 border-b border-white/10">
               <span className="flex items-center gap-2">
                 {game.awayTeam.logo && (
-                  <Image src={game.awayTeam.logo} alt={game.awayTeam.name} width={18} height={18} className="h-4 w-4 object-contain" />
+                  <Image src={game.awayTeam.logo} alt={game.awayTeam.name} width={18} height={18} unoptimized className="h-4 w-4 object-contain" />
                 )}
                 {awayCode}
               </span>
@@ -335,7 +335,7 @@ function LiveBoxScoreSection({ game }: { game: Game }) {
               <span className="flex items-center gap-2">
                 {homeCode}
                 {game.homeTeam.logo && (
-                  <Image src={game.homeTeam.logo} alt={game.homeTeam.name} width={18} height={18} className="h-4 w-4 object-contain" />
+                  <Image src={game.homeTeam.logo} alt={game.homeTeam.name} width={18} height={18} unoptimized className="h-4 w-4 object-contain" />
                 )}
               </span>
             </div>
@@ -406,7 +406,7 @@ function LiveBoxScoreSection({ game }: { game: Game }) {
                   <div key={code} className="space-y-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
                       {team.logo && (
-                        <Image src={team.logo} alt={team.name} width={16} height={16} className="h-4 w-4 object-contain" />
+                        <Image src={team.logo} alt={team.name} width={16} height={16} unoptimized className="h-4 w-4 object-contain" />
                       )}
                       <span>{team.name}</span>
                     </div>
@@ -776,6 +776,7 @@ function TeamRecentGamesCard({
               alt={team.name}
               width={22}
               height={22}
+              unoptimized
               className="h-5 w-5 object-contain shrink-0"
             />
           ) : (
@@ -993,6 +994,7 @@ export function GameDetailModal({ game, isOpen, onClose }: GameDetailModalProps)
                   alt={game.awayTeam.name}
                   width={26}
                   height={26}
+                  unoptimized
                   className="h-6 w-6 object-contain shrink-0"
                 />
               ) : (
@@ -1027,6 +1029,7 @@ export function GameDetailModal({ game, isOpen, onClose }: GameDetailModalProps)
                   alt={game.homeTeam.name}
                   width={26}
                   height={26}
+                  unoptimized
                   className="h-6 w-6 object-contain shrink-0"
                 />
               ) : (

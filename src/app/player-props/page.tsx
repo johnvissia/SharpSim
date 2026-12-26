@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useBetSlip } from '@/context/BetSlipContext';
 import { useOddsFormat } from '@/context/OddsFormatContext';
+import { useRetroLogos } from '@/context/RetroLogosContext';
 import { useToast } from '@/hooks/use-toast';
 import { fetchAllTeamLogos } from '@/lib/espn';
 import { normalizeTeamName } from '@/lib/team-names';
@@ -602,6 +603,7 @@ export default function PlayerPropsPage() {
   const { toast } = useToast();
   const { addPick, picks } = useBetSlip();
   const { formatOdds } = useOddsFormat();
+  const { getTeamLogo } = useRetroLogos();
 
   const [selectedSport, setSelectedSport] = useState<'ALL' | ActivePropSport>('ALL');
   const [teamSearch, setTeamSearch] = useState('');
@@ -1270,8 +1272,8 @@ export default function PlayerPropsPage() {
         oddsApiId: selectedGame.id,
         sport: selectedGame.sport,
         startTime: selectedGame.commenceTime,
-        homeTeam: { id: '', name: selectedGame.homeTeam, logo: findTeamLogo(selectedGame.homeTeam, logoIndex) || '', players: [] },
-        awayTeam: { id: '', name: selectedGame.awayTeam, logo: findTeamLogo(selectedGame.awayTeam, logoIndex) || '', players: [] },
+        homeTeam: { id: '', name: selectedGame.homeTeam, logo: getTeamLogo(selectedGame.homeTeam, selectedGame.sport, findTeamLogo(selectedGame.homeTeam, logoIndex)), players: [] },
+        awayTeam: { id: '', name: selectedGame.awayTeam, logo: getTeamLogo(selectedGame.awayTeam, selectedGame.sport, findTeamLogo(selectedGame.awayTeam, logoIndex)), players: [] },
       },
       pick: `${row.playerName} ${marketLabel} - ${tile.pickString}`,
       odds: tile.odds,
@@ -1314,13 +1316,13 @@ export default function PlayerPropsPage() {
                 type="button"
                 className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg hover:bg-slate-900/90 border border-transparent hover:border-slate-800 transition-colors min-w-0 max-w-full"
               >
-                <TeamLogoImg src={findTeamLogo(selectedGame.awayTeam, logoIndex)} name={selectedGame.awayTeam} size="sm" />
+                <TeamLogoImg src={getTeamLogo(selectedGame.awayTeam, selectedGame.sport, findTeamLogo(selectedGame.awayTeam, logoIndex))} name={selectedGame.awayTeam} size="sm" />
                 <span className="text-xs sm:text-base font-semibold text-white truncate">
                   {selectedGame.awayTeam}
                   <span className="text-slate-500 font-normal mx-1.5">@</span>
                   {selectedGame.homeTeam}
                 </span>
-                <TeamLogoImg src={findTeamLogo(selectedGame.homeTeam, logoIndex)} name={selectedGame.homeTeam} size="sm" />
+                <TeamLogoImg src={getTeamLogo(selectedGame.homeTeam, selectedGame.sport, findTeamLogo(selectedGame.homeTeam, logoIndex))} name={selectedGame.homeTeam} size="sm" />
                 <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
               </button>
             </DropdownMenuTrigger>
@@ -1343,7 +1345,7 @@ export default function PlayerPropsPage() {
                         className="flex items-center justify-between gap-2 px-3 py-2 cursor-pointer focus:bg-slate-800/70"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <TeamLogoImg src={findTeamLogo(g.awayTeam, logoIndex)} name={g.awayTeam} size="xs" />
+                          <TeamLogoImg src={getTeamLogo(g.awayTeam, g.sport, findTeamLogo(g.awayTeam, logoIndex))} name={g.awayTeam} size="xs" />
                           <span className={`text-xs truncate ${isCurrent ? 'text-white font-semibold' : 'text-slate-300'}`}>
                             {g.awayTeam} @ {g.homeTeam}
                           </span>
@@ -1690,8 +1692,8 @@ export default function PlayerPropsPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {games.map(tile => {
-                  const awayLogo = findTeamLogo(tile.awayTeam, logoIndex);
-                  const homeLogo = findTeamLogo(tile.homeTeam, logoIndex);
+                  const awayLogo = getTeamLogo(tile.awayTeam, tile.sport, findTeamLogo(tile.awayTeam, logoIndex));
+                  const homeLogo = getTeamLogo(tile.homeTeam, tile.sport, findTeamLogo(tile.homeTeam, logoIndex));
                   const { time, dayLabel } = formatStartTime(tile.commenceTime);
 
                   return (

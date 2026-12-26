@@ -58,6 +58,7 @@ ocr.js
 eng.traineddata
 *.png
 !public/*.png
+!public/retro-logos/**
 
 # secrets & service accounts
 *-key.json

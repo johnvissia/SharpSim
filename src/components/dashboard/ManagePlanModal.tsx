@@ -15,6 +15,7 @@ interface ManagePlanModalProps {
 export function ManagePlanModal({ isOpen, onClose, isPro, membershipTier }: ManagePlanModalProps) {
   const { user } = useUser();
   const { toast } = useToast();
+  const displayTier = membershipTier === 'Sharp Elite' ? 'Sharp Elite' : 'Stat Elite';
 
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'code'>('card');
   const [promoCode, setPromoCode] = useState('');
@@ -133,7 +134,7 @@ export function ManagePlanModal({ isOpen, onClose, isPro, membershipTier }: Mana
                 </div>
                 <h3 className="text-xl font-black text-white">Cancel Membership?</h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  Are you sure you want to cancel your <span className="text-emerald-400 font-bold">Stat Elite</span> membership? You will instantly lose access to:
+                  Are you sure you want to cancel your <span className="text-emerald-400 font-bold">{displayTier}</span> membership? You will instantly lose access to:
                 </p>
                 <ul className="text-left text-xs text-slate-400 space-y-1 max-w-xs mx-auto list-disc pl-5">
                   <li>Proprietary predictive models (NBA, NCAAM, MLB)</li>
@@ -166,7 +167,7 @@ export function ManagePlanModal({ isOpen, onClose, isPro, membershipTier }: Mana
                 <div className="w-16 h-16 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.2)] animate-pulse">
                   <Crown className="w-8 h-8 text-emerald-400" />
                 </div>
-                <h2 className="text-2xl font-black text-white mb-1">Stat Elite</h2>
+                <h2 className="text-2xl font-black text-white mb-1">{displayTier}</h2>
                 <p className="text-slate-400 text-sm">Your membership is fully active</p>
               </div>
 
@@ -177,8 +178,8 @@ export function ManagePlanModal({ isOpen, onClose, isPro, membershipTier }: Mana
                     <div className="flex items-center gap-2.5">
                       <ShieldCheck className="w-5 h-5 text-emerald-400" />
                       <div className="text-left">
-                        <p className="text-sm font-black text-white">Stat Elite Access</p>
-                        <p className="text-[10px] text-slate-400 font-medium">All pro features unlocked via promo code</p>
+                        <p className="text-sm font-black text-white">{displayTier} Access</p>
+                        <p className="text-[10px] text-slate-400 font-medium">All pro features unlocked</p>
                       </div>
                     </div>
                     <span className="bg-[#1d3b2b] text-emerald-400 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider border border-emerald-900/30">
